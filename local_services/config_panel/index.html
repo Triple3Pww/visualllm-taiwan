@@ -40,7 +40,7 @@
   details.adv .row:first-of-type{ border-top:1px solid var(--line); }
   details.adv .lab b{ font-weight:500; color:var(--dim); }
   details.adv .lab .h{ color:var(--off); }
-  /* Action cards (preset / model / graphs / split) nest inside their section's slot. They
+  /* Action cards (preset / split) nest inside their section's slot. They
      restart a service rather than just writing .env, so they read as a distinct control. */
   .slot:not(:empty){ margin-top:12px; }
   .card .card{ background:var(--bg); margin:0 0 8px; padding:12px 13px; }
@@ -76,39 +76,12 @@
     <h2>Avatar preset</h2>
     <div class="row">
       <div class="lab"><b>Who is on screen</b><span class="h">One GPU = one live avatar, so a preset is a
-        full backend swap: portrait + cloned voice + language. <b>Nimbus</b> = female weather presenter;
-        <b>Leo</b> = his face + cloned voice, Chinese. Both open at <code>/studio</code> (the single
-        custom client page). Applying relaunches CosyVoice&rarr;avatar&rarr;pipeline in the safe order
-        (~2&ndash;4&nbsp;min, all three briefly stop). Then open that preset's page.</span></div>
+        full backend swap: portrait + cloned voice + language. Presets open at <code>/studio</code>
+        (the single custom client page). Applying relaunches TTS&rarr;avatar&rarr;pipeline
+        (~2&ndash;4&nbsp;min, all three briefly stop). Then open that page.</span></div>
       <div>
         <select id="presetSel"></select>
         <button class="restart" id="presetApply" style="margin-top:8px; width:100%">Apply preset</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="card" id="modelCard" style="display:none">
-    <h2>CosyVoice model</h2>
-    <div class="row">
-      <div class="lab"><b>TTS model</b><span class="h">v2 (CosyVoice2-0.5B) or v3 (Fun-CosyVoice3-0.5B).
-        v3 costs ~+0.07&nbsp;s first-chunk TTFB (affordable). Lives in <code>.env</code> but
-        applying RESTARTS the WSL CosyVoice server (~1&nbsp;min, TTS briefly stops), not the pipeline.</span></div>
-      <div>
-        <select id="modelSel"><option value="v2">v2 (CosyVoice2)</option><option value="v3">v3 (CosyVoice3)</option></select>
-        <button class="restart" id="modelApply" style="margin-top:8px; width:100%">Apply + restart CosyVoice</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="card" id="graphsCard" style="display:none">
-    <h2>CosyVoice CUDA graphs</h2>
-    <div class="row">
-      <div class="lab"><b>CUDA graphs</b><span class="h">Faster + steadier TTS first-chunk
-        (2026-07-05 finding). Lives in <code>run_vllm_server.sh</code>, not <code>.env</code> &mdash;
-        applying RESTARTS the WSL CosyVoice server (~1&nbsp;min, TTS briefly stops), not the pipeline.</span></div>
-      <div>
-        <select id="graphsSel"><option value="on">on (graphs / EAGER=0)</option><option value="off">off (eager)</option></select>
-        <button class="restart" id="graphsApply" style="margin-top:8px; width:100%">Apply + restart CosyVoice</button>
       </div>
     </div>
   </div>
@@ -120,7 +93,7 @@
         <code>/studio</code>). Split mouth-crop = crisp pristine background + only the mouth streamed,
         composited in <code>/studio</code> ONLY (<code>/client</code> won't work). Applying RESTARTS the
         avatar server (~1&nbsp;min) AND the pipeline. Needs a static portrait (Idle motion = 0). The
-        background gets sharp; the animated mouth stays 256&nbsp;px (model limit).</span></div>
+        background gets sharp; the animated mouth stays at the model's native crop size.</span></div>
       <div>
         <select id="splitSel"><option value="off">Full frame</option><option value="on">Split mouth-crop (/studio)</option></select>
         <button class="restart" id="splitApply" style="margin-top:8px; width:100%">Apply + restart avatar</button>
@@ -139,7 +112,7 @@
 
 <script>
 const $=s=>document.querySelector(s);
-let FIELDS=[], SECTIONS=[], VALUES={}, dirty={}, GRAPHS=null, COSYMODEL="v2", SPLIT=false, PRESET="nimbus", PRESETS=[];
+let FIELDS=[], SECTIONS=[], VALUES={}, dirty={}, SPLIT=false, PRESET="nimbus", PRESETS=[];
 
 function renderPreset(){
   if(!PRESETS.length){ $("#presetCard").style.display="none"; return; }
@@ -151,15 +124,6 @@ function renderPreset(){
 // These two set only the VALUE -- render() owns whether the card is shown at all
 // (it hides both under TTS_PROVIDER=jaitts). They run after render() in load(), so
 // setting display here would silently undo that gating.
-function renderGraphs(){
-  if(GRAPHS===null) return;
-  $("#graphsSel").value = GRAPHS ? "on" : "off";
-}
-
-function renderModel(){
-  $("#modelSel").value = COSYMODEL;
-}
-
 function renderSplit(){
   $("#avatarSplitCard").style.display="";
   $("#splitSel").value = SPLIT ? "on" : "off";
@@ -234,11 +198,6 @@ function render(){
            `<div class="slot" data-slot="${s.id}"></div></div>`;
   }).join("");
 
-  // The model + graphs cards restart the WSL CosyVoice server, which isn't in the path
-  // under TTS_PROVIDER=jaitts -- applying them there would restart an unused service.
-  const cosy = ((current()["TTS_PROVIDER"] ?? "cosyvoice")+"") === "cosyvoice";
-  $("#modelCard").style.display  = cosy ? "" : "none";
-  $("#graphsCard").style.display = (cosy && GRAPHS!==null) ? "" : "none";
   // Move each action card into its section's slot (see the stash comment in the markup).
   SECTIONS.forEach(s=>{
     const slot = document.querySelector(`.slot[data-slot="${s.id}"]`);
@@ -269,9 +228,9 @@ function render(){
 
 async function load(){
   const c = await (await fetch("/config")).json();
-  FIELDS=c.fields; SECTIONS=c.sections||[]; VALUES=c.values; dirty={}; GRAPHS=c.graphs; COSYMODEL=c.cosyModel||"v2"; SPLIT=!!c.split;
+  FIELDS=c.fields; SECTIONS=c.sections||[]; VALUES=c.values; dirty={}; SPLIT=!!c.split;
   PRESET=c.preset||"nimbus"; PRESETS=c.presets||[];
-  render(); renderPreset(); renderGraphs(); renderModel(); renderSplit();
+  render(); renderPreset(); renderSplit();
   $("#saveBtn").disabled=true; $("#msg").textContent="";
 }
 
@@ -302,40 +261,6 @@ $("#restartBtn").addEventListener("click", async ()=>{
   refreshStatus();
 });
 
-$("#graphsApply").addEventListener("click", async ()=>{
-  const on = $("#graphsSel").value==="on";
-  if(on===GRAPHS){ $("#msg").textContent="CUDA graphs already "+(on?"on":"off"); return; }
-  if(!confirm((on?"ENABLE":"DISABLE")+" CUDA graphs? This restarts the WSL CosyVoice server (~1 min) and briefly stops TTS.")) return;
-  $("#graphsApply").disabled=true; $("#graphsApply").textContent="restarting CosyVoice (~1 min)...";
-  $("#msg").textContent="rewriting run_vllm_server.sh + relaunching WSL TTS...";
-  try{
-    const r = await (await fetch("/graphs",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({on})})).json();
-    if(r.graphs!==undefined && r.graphs!==null) GRAPHS=r.graphs;
-    renderGraphs();
-    $("#msg").textContent = r.message || (r.ok?"applied":"failed");
-  }catch(e){ $("#msg").textContent="graphs request error"; }
-  $("#graphsApply").disabled=false; $("#graphsApply").textContent="Apply + restart CosyVoice";
-  refreshStatus();
-});
-
-$("#modelApply").addEventListener("click", async ()=>{
-  const model = $("#modelSel").value;
-  if(model===COSYMODEL){ $("#msg").textContent="CosyVoice model already "+model; return; }
-  if(!confirm("Switch CosyVoice to "+model+"? This restarts the WSL TTS server (~1 min) and briefly stops TTS.")) return;
-  $("#modelApply").disabled=true; $("#modelApply").textContent="restarting CosyVoice (~1 min)...";
-  $("#msg").textContent="saving .env + relaunching WSL TTS as "+model+"...";
-  try{
-    const r = await (await fetch("/cosy-model",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model})})).json();
-    if(r.cosyModel) COSYMODEL=r.cosyModel;
-    renderModel();
-    $("#msg").textContent = r.message || (r.ok?"applied":"failed");
-  }catch(e){ $("#msg").textContent="model request error"; }
-  $("#modelApply").disabled=false; $("#modelApply").textContent="Apply + restart CosyVoice";
-  refreshStatus();
-});
-
 $("#splitApply").addEventListener("click", async ()=>{
   const on = $("#splitSel").value==="on";
   if(on===SPLIT){ $("#msg").textContent="Avatar already "+(on?"split mouth-crop":"full frame"); return; }
@@ -357,7 +282,7 @@ $("#presetApply").addEventListener("click", async ()=>{
   const name = $("#presetSel").value;
   const p = PRESETS.find(x=>x.name===name) || {};
   if(name===PRESET){ $("#msg").textContent="Preset already active ("+name+")"; return; }
-  if(!confirm("Switch avatar to \""+(p.label||name)+"\"? This relaunches CosyVoice -> avatar -> pipeline (~2-4 min; all three briefly stop), then open "+(p.page||"the page")+".")) return;
+  if(!confirm("Switch avatar to \""+(p.label||name)+"\"? This relaunches TTS -> avatar -> pipeline (~2-4 min; all three briefly stop), then open "+(p.page||"the page")+".")) return;
   $("#presetApply").disabled=true; $("#presetApply").textContent="switching (~2-4 min)...";
   $("#msg").textContent="applying preset: voice + portrait + language, relaunching all three...";
   try{

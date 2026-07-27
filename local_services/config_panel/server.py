@@ -30,32 +30,17 @@ _HTML = Path(__file__).parent / "index.html"
 # (it used to be a stray scratchpad_pipeline.log in the repo root).
 _PIPELINE_LOG = REPO / "logs" / "pipeline_restart.out.log"
 
-# CUDA graphs (COSYVOICE_VLLM_EAGER) live in the CosyVoice repo's WSL launch script, NOT .env, and
-# the pipeline Restart does NOT touch the WSL vLLM server. The panel toggles graphs by rewriting
-# that script's default and relaunching the WSL server. Graphs ON == EAGER default 0 (2026-07-05
-# re-investigation: graphs are faster + lower-variance in TTS TTFB; docs P32). Windows + WSL paths:
-_COSY_SCRIPT = REPO / "tts" / "cosyvoice-server" / "run_vllm_server.sh"
-_COSY_SCRIPT_WSL = "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/run_vllm_server.sh"
-_WSL_DISTRO = "Ubuntu"
-
-# Avatar-preset voice file: restart_cosyvoice `source`s this so a preset's cloned voice
-# (COSYVOICE_PROMPT_WAV/TEXT) reaches the WSL engine WITHOUT the CJK transcript ever touching
-# the command line (WSL/git-bash mangle CJK argv -- the P40/metrology trap). Written UTF-8, LF.
-_VOICE_ENV = REPO / "tts" / "cosyvoice-server" / ".preset_voice.env"
-_VOICE_ENV_WSL = "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/.preset_voice.env"
-_EAGER_RE = re.compile(r"(COSYVOICE_VLLM_EAGER=\$\{COSYVOICE_VLLM_EAGER:-)([01])(\})")
-
 # The page is one card per SECTION, in this order -- the same split .env uses, so the file and
 # the panel read the same way. Within a card the curated fields show and the advanced ones fold
 # into a <details>, which is why a stage's knobs are never spread across two places.
-# `cards` names the action cards (preset / model / graphs / split) that belong to that section;
+# `cards` names the action cards (preset / split) that belong to that section;
 # those restart a service rather than just writing .env, so they stay separate controls.
 SECTIONS = [
     {"id": "core",     "label": "Core",              "cards": []},
     {"id": "turn",     "label": "Turn-taking",       "cards": []},
     {"id": "stt",      "label": "Speech to text",    "cards": []},
     {"id": "llm",      "label": "Language model",    "cards": []},
-    {"id": "tts",      "label": "Voice (TTS)",       "cards": ["modelCard", "graphsCard"]},
+    {"id": "tts",      "label": "Voice (TTS)",       "cards": []},
     {"id": "avatar",   "label": "Avatar",            "cards": ["presetCard", "avatarSplitCard"]},
     {"id": "delivery", "label": "Delivery / network", "cards": []},
 ]
@@ -74,18 +59,16 @@ FIELDS = [
     # --- curated (the ones changed most) ---
     {"key": "LANGUAGE", "group": "curated", "section": "core", "label": "Language", "type": "select",
      "options": ["zh", "en"],
-     "help": "STT/LLM/voice language. 'th' was dropped with jaitts (2026-07-27): it was the only "
-             "Thai voice, so offering Thai without it means a language with no voice behind it. "
-             "The jaitts server + stage branch are still on disk -- restore both to bring it back."},
+     "help": "STT/LLM/voice language. Sets the Whisper language, the LLM system prompt and the "
+             "connect greeting together."},
     {"key": "ALLOW_INTERRUPTIONS", "group": "curated", "section": "core", "label": "Barge-in", "type": "select",
      "options": ["1", "0"],
      "help": "1 = your speech cuts the bot off mid-reply and flushes the turn; 0 = it always finishes."},
 
     {"key": "STT_PROVIDER", "group": "curated", "section": "stt", "label": "STT provider", "type": "select",
-     "options": ["sensevoice", "faster_whisper", "sherpa", "deepgram"],
-     "help": "sensevoice = local, accurate, noise-robust (recommended); faster_whisper = the "
-             "clean-lineage local option, pairs with xtts + wav2lip; sherpa = the older local "
-             "zipformer; deepgram = cloud."},
+     "options": ["faster_whisper", "deepgram"],
+     "help": "faster_whisper = local, offline, on the CPU (default -- no audio leaves the "
+             "machine); deepgram = cloud streaming, needs a key and a network round-trip."},
     {"key": "FASTER_WHISPER_MODEL", "group": "advanced", "section": "stt", "label": "Whisper model",
      "type": "text", "options": ["tiny", "base", "small", "medium"],
      "when": {"STT_PROVIDER": ["faster_whisper"]},
@@ -93,21 +76,18 @@ FIELDS = [
     {"key": "FASTER_WHISPER_ENDPOINT_SILENCE", "group": "advanced", "section": "stt",
      "label": "Whisper segment silence (s)", "type": "text", "options": ["0.4", "0.6", "0.8"],
      "when": {"STT_PROVIDER": ["faster_whisper"]},
-     "help": "Trailing silence before a segment is transcribed. Same tradeoff as SenseVoice's: "
-             "higher = whole utterances, lower = snappier. Default 0.6."},
-    {"key": "SENSEVOICE_ENDPOINT_SILENCE", "group": "curated", "section": "stt", "label": "STT segment silence (s)",
-     "type": "text", "options": ["0.3", "0.5", "0.8"], "when": {"STT_PROVIDER": ["sensevoice"]},
      "help": "Trailing silence before a segment is transcribed. Higher = whole utterances "
-             "(SenseVoice garbles fragments), lower = snappier. Default 0.5."},
+             "(Whisper garbles tiny fragments), lower = snappier. Default 0.6."},
     {"key": "DEEPGRAM_API_KEY", "group": "curated", "section": "stt", "label": "Deepgram key", "type": "text",
      "when": {"STT_PROVIDER": ["deepgram"]}, "help": "Cloud STT key."},
 
     {"key": "LLM_PROVIDER", "group": "curated", "section": "llm", "label": "LLM provider", "type": "select",
-     "options": ["openrouter", "weather_chain"],
-     "help": "openrouter = general chat (cloud or local Ollama by base URL); weather_chain = NCU weather bot"},
+     "options": ["openrouter"],
+     "help": "Any OpenAI-compatible endpoint -- OpenRouter's cloud or a local Ollama, decided by "
+             "the base URL below."},
     {"key": "OPENROUTER_MODEL", "group": "curated", "section": "llm", "label": "Chat model", "type": "text",
      "options": ["meta-llama/llama-4-scout", "meta-llama/llama-3.3-70b-instruct",
-                 "google/gemini-2.5-flash-lite", "qwen2.5:7b"],
+                 "google/gemini-2.5-flash-lite"],
      "when": {"LLM_PROVIDER": ["openrouter"]},
      "help": "Baseline = llama-4-scout (Groq, fast, clean Traditional zh, ~5x cheaper than 70b)."},
     {"key": "OPENROUTER_PROVIDER_ONLY", "group": "curated", "section": "llm", "label": "Pin LLM backend", "type": "text",
@@ -119,23 +99,18 @@ FIELDS = [
      "options": ["300", "500", "0"], "when": {"LLM_PROVIDER": ["openrouter"]},
      "help": "Hard cap on reply length. Long replies leave TTS residue on the shared GPU and cost "
              "the NEXT turn ~1s (P56), so this is a latency knob too. 0 = uncapped."},
-    {"key": "WEATHER_CHAIN_URL", "group": "curated", "section": "llm", "label": "Weather chain URL", "type": "text",
-     "when": {"LLM_PROVIDER": ["weather_chain"]},
-     "help": "NCU LangServe endpoint. Local mock: http://localhost:8077/chain/resWeatherChain"},
 
     {"key": "TTS_PROVIDER", "group": "curated", "section": "tts", "label": "TTS provider", "type": "select",
-     "options": ["cosyvoice", "xtts"],
-     "help": "cosyvoice = the local voice (default, :8001). xtts = XTTS-v2, the clean-lineage "
-             "counterpart to the wav2lip avatar (:8004) -- faster first chunk, but CPML "
-             "NON-COMMERCIAL forever and needs its own server (tts/xtts-server)."},
+     "options": ["xtts"],
+     "help": "XTTS-v2 at :8004 (tts/xtts-server). CPML NON-COMMERCIAL, permanently, and it needs "
+             "a GPU -- on CPU it generates slower than realtime and the voice pauses mid-reply."},
     {"key": "XTTS_URL", "group": "advanced", "section": "tts", "label": "XTTS URL", "type": "text",
      "when": {"TTS_PROVIDER": ["xtts"]},
-     "help": "Where tts/xtts-server listens. Shares :8004 with JaiTTS because they are "
-             "alternatives -- TTS_PROVIDER picks one, they never run together."},
-    # (No "CosyVoice voice" field: the server ACCEPTS a `voice` request field but IGNORES it -- the
-    #  engine has one registered reference voice, chosen by COSYVOICE_PROMPT_WAV/TEXT. The real
-    #  voice control is the "Avatar preset" card, which swaps those. A free-text speaker-id knob here
-    #  did nothing but mislead.)
+     "help": "Where tts/xtts-server listens. Keep 127.0.0.1, never localhost: the server binds "
+             "IPv4-only and Windows resolves ::1 first, costing ~2s per request (P57)."},
+    # (No speaker-id field: the server has ONE registered reference voice, set by XTTS_PROMPT_WAV.
+    #  The real voice control is the "Avatar preset" card, which swaps it. A free-text speaker
+    #  knob here would do nothing but mislead.)
 
     {"key": "VAD_STOP_SECS", "group": "curated", "section": "turn", "label": "VAD end-of-turn silence (s)", "type": "text",
      "options": ["0.3", "0.5", "0.8", "1.0"],
@@ -151,31 +126,22 @@ FIELDS = [
      "help": "Cloud OpenRouter, or a local Ollama's OpenAI-compatible endpoint."},
     {"key": "OPENROUTER_API_KEY", "group": "advanced", "section": "llm", "label": "OpenRouter key", "type": "text",
      "when": {"LLM_PROVIDER": ["openrouter"], "OPENROUTER_BASE_URL": ["*openrouter.ai*"]}},
-    {"key": "WEATHER_CHAIN_VERIFY_TLS", "group": "advanced", "section": "llm", "label": "Weather chain TLS verify",
-     "type": "select", "options": ["0", "1"], "when": {"LLM_PROVIDER": ["weather_chain"]},
-     "help": "0 for NCU's self-signed cert; 1 for a properly-certed host or the local mock."},
-    {"key": "COSYVOICE_URL", "group": "advanced", "section": "tts", "label": "CosyVoice URL", "type": "text",
-     "when": {"TTS_PROVIDER": ["cosyvoice"]},
-     "help": "The WSL IP, NOT localhost -- WSL2's relay buffers the stream ~2s. launch.ps1 heals a "
-             "stale IP on every start."},
     {"key": "AVATAR_PROVIDER", "group": "curated", "section": "avatar", "label": "Avatar model",
-     "type": "select", "options": ["musetalk", "wav2lip"],
-     "help": "Which lip-sync engine renders the face. musetalk = 256px mouth, sharp, the default "
-             "(:8002). wav2lip = clean-lineage weights for a deployment that forbids China-origin "
-             "models (:8003) -- 96px mouth and eye-rejected once on quality, so it is an option for "
-             "a constraint, not an upgrade. The URL and the server to start both follow from this; "
-             "leave Avatar URL empty unless the engine runs on another host."},
+     "type": "select", "options": ["wav2lip"],
+     "help": "Which lip-sync engine renders the face. Wav2Lip serves :8003 and renders a 96px "
+             "mouth region -- a real quality ceiling, not a tuning knob. The URL and the server "
+             "to start both follow from this; leave Avatar URL empty unless the engine runs on "
+             "another host."},
     {"key": "AVATAR_URL", "group": "advanced", "section": "avatar", "label": "Avatar URL", "type": "text",
-     "options": ["http://127.0.0.1:8002", "http://127.0.0.1:8003"],
-     "help": "Normally EMPTY: the URL is derived from the model above (musetalk :8002, wav2lip "
-             ":8003), so the two can never silently disagree. Set it only to reach a server on "
-             "another host/port -- a port contradicting the model is warned about at startup. Keep "
-             "127.0.0.1, never localhost: the servers bind IPv4-only and Windows resolves ::1 "
-             "first, costing ~2s per request (P57)."},
+     "options": ["http://127.0.0.1:8003"],
+     "help": "Normally EMPTY: the URL is derived from the model above, so the two can never "
+             "silently disagree. Set it only to reach a server on another host/port -- a port "
+             "contradicting the model is warned about at startup. Keep 127.0.0.1, never "
+             "localhost: the server binds IPv4-only and Windows resolves ::1 first, costing ~2s "
+             "per request (P57)."},
     {"key": "AVATAR_REF", "group": "advanced", "section": "avatar", "label": "Avatar portrait", "type": "text",
-     "options": ["assets/avatar_studio_match.png", "assets/avatar_leo.png", "assets/avatar_nimbus.png",
-                 "assets/avatar_female.png"],
-     "help": "The portrait both engines drive. Normally set by the Avatar preset card below; the "
+     "options": ["assets/avatar_studio_match.png"],
+     "help": "The portrait the avatar drives. Normally set by the Avatar preset card below; the "
              "list is what is in assets/. Server-side -- needs the avatar server relaunched, not "
              "just the pipeline Restart."},
     {"key": "AVATAR_SIZE", "group": "advanced", "section": "avatar", "label": "Frame px", "type": "text",
@@ -214,10 +180,9 @@ _orphans = sorted(f["key"] for f in FIELDS if f.get("section") not in _SECTION_I
 assert not _orphans, f"FIELDS with unknown/missing section: {_orphans}"
 
 # Servers to show health for: label -> port. Computed PER REQUEST from the live .env, because the
-# selected engines decide which ports even exist: the old fixed {"avatar": 8002, "cosyvoice": 8001}
-# lit a red "avatar" dot for a perfectly healthy Wav2Lip on :8003 and had no dot at all for XTTS.
-# (Dropped 2026-07-14: "moss" (:8003, provider removed) and "memory-sim" (:7900) -- there has
-#  never been a service on 7900 anywhere in this repo, so that dot could only ever read red.)
+# selected engines decide which ports even exist. A hardcoded port map once lit a red dot for a
+# perfectly healthy server on a different port, and had no dot at all for another -- a health
+# indicator that names the wrong process is worse than none.
 def ports() -> dict:
     plan = service_registry.resolve(read_env())
     out = {"pipeline": 7860}
@@ -275,9 +240,9 @@ def write_env(updates: dict) -> list:
     # append any updated keys that weren't already in the file. Make sure the file ENDS with a
     # newline first: splitlines(keepends=True) leaves the last line WITHOUT one when the file has
     # no trailing newline, so "".join would weld the new key onto it
-    # (MUSETALK_DUMP_DELIVERED=0AVATAR_PRESET=leo -- corrupting the old value AND losing the new
-    # key). Only bites when writing a key that is not already in .env, which is precisely what the
-    # preset / cosy-model / avatar-split buttons do.
+    # (AVATAR_DUMP_DELIVERED=0AVATAR_PRESET=nimbus -- corrupting the old value AND losing the
+    # new key). Only bites when writing a key that is not already in .env, which is precisely
+    # what the preset / avatar-split buttons do.
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     for key, val in updates.items():
@@ -357,11 +322,10 @@ def restart_pipeline() -> dict:
 def read_split() -> bool:
     """True if AVATAR_SPLIT is on in .env (stream only the mouth crop; /studio composites it).
 
-    read_env() parses .env directly rather than the OS env, so it cannot go through avatar_env --
-    the deprecated MUSETALK_SPLIT spelling is honored explicitly here instead. Without this an
-    un-migrated .env would read as split-OFF and the toggle would show the wrong state."""
+    read_env() parses .env directly rather than the OS env (the panel edits the FILE, and must
+    show what the file says, including unsaved-elsewhere state)."""
     env = read_env()
-    raw = env.get("AVATAR_SPLIT", env.get("MUSETALK_SPLIT", "0"))
+    raw = env.get("AVATAR_SPLIT", "0")
     return (raw or "0").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -383,10 +347,9 @@ def restart_avatar() -> dict:
 
     An AVATAR_SPLIT change alters what the server STREAMS, and the pipeline-only Restart never
     touches the avatar server, so a split toggle needs this. Which engine that is comes from
-    service_registry, NOT from a constant here: this function used to hardcode :8002 + the
-    musetalk conda python, so under AVATAR_PROVIDER=wav2lip the Avatar-output card wrote the new
-    AVATAR_SPLIT to .env and then restarted the WRONG server -- leaving the live wav2lip on the
-    old value, which is exactly the size mismatch that renders no video while the voice is fine.
+    service_registry, NOT from a constant here: a hardcoded port + interpreter once wrote the new
+    AVATAR_SPLIT to .env and then restarted the WRONG server, leaving the live one on the old
+    value -- exactly the size mismatch that renders no video while the voice is fine.
     """
     plan = service_registry.resolve(read_env())
     svc = plan.get("avatar")
@@ -432,96 +395,17 @@ def restart_avatar() -> dict:
                                     "logs/avatar_restart.log" % (svc["name"], svc["port"])}
 
 
-# --------------------------------------------------------------------------- CUDA graphs (WSL TTS)
-def read_graphs():
-    """True if CUDA graphs are ON (EAGER default 0) in the WSL launch script; None if unknown."""
-    try:
-        m = _EAGER_RE.search(_COSY_SCRIPT.read_bytes().decode("utf-8"))
-        return (m.group(2) == "0") if m else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def write_graphs(on: bool) -> bool:
-    """Set the EAGER default in the launch script (graphs on => EAGER 0). write_bytes, not
-    write_text, so Windows does NOT rewrite the script's LF endings to CRLF. Returns True if changed."""
-    try:
-        raw = _COSY_SCRIPT.read_bytes().decode("utf-8")
-    except Exception:  # noqa: BLE001
-        return False
-    new = _EAGER_RE.sub(lambda m: m.group(1) + ("0" if on else "1") + m.group(3), raw, count=1)
-    if new != raw:
-        _COSY_SCRIPT.write_bytes(new.encode("utf-8"))
-    return new != raw
-
-
-def _cosy_health_ok() -> bool:
-    """HTTP /health at COSYVOICE_URL (the WSL IP -- Windows netstat can't see the WSL port)."""
-    url = read_env().get("COSYVOICE_URL", "").strip()
-    if not url:
-        return False
-    try:
-        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=3) as r:
-            return r.status == 200
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def restart_cosyvoice() -> dict:
-    """Kill + relaunch the WSL vLLM CosyVoice server so a graphs OR model change takes effect.
-    Mirrors launch.ps1: a DETACHED wsl.exe running the script in the FOREGROUND (an `&`-backgrounded
-    WSL child dies when its launching shell returns). Forwards COSYVOICE_MODEL from .env, so a v3
-    user's model survives a graphs restart (and vice-versa). Always returns a JSON-able dict."""
-    model = read_env().get("COSYVOICE_MODEL", "").strip() or "v2"
-    # `source` the preset voice file first (if present) so its exported COSYVOICE_PROMPT_WAV/TEXT
-    # reach the engine; set -a auto-exports the sourced assignments to the `bash script` child.
-    inner = ("set -a; [ -f %s ] && . %s; set +a; COSYVOICE_MODEL=%s bash %s"
-             % (_VOICE_ENV_WSL, _VOICE_ENV_WSL, model, _COSY_SCRIPT_WSL))
-    try:
-        subprocess.run(["wsl.exe", "-d", _WSL_DISTRO, "-e", "bash", "-c", "pkill -f 'uvicorn app:app'"],
-                       timeout=20)
-    except Exception:  # noqa: BLE001
-        pass
-    time.sleep(2)
-    try:
-        (REPO / "logs").mkdir(exist_ok=True)
-        log = open(REPO / "logs" / "cosyvoice_wsl.log", "ab")
-        # CREATE_NEW_CONSOLE, NOT DETACHED_PROCESS: wsl.exe requires a console and dies
-        # instantly (rc=0, zero output) when launched detached -- that was the ":8001 not
-        # healthy, empty log" failure that broke the graphs/model/preset cards. A new console
-        # keeps wsl alive while stdout/stderr still land in the redirected log (verified:
-        # detached ran nothing; new-console ran to completion). launch.ps1 works the same way.
-        CREATE_NEW_CONSOLE = 0x00000010
-        subprocess.Popen(
-            ["wsl.exe", "-d", _WSL_DISTRO, "-e", "bash", "-c", inner],
-            stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-            creationflags=CREATE_NEW_CONSOLE if os.name == "nt" else 0,
-        )
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "message": f"relaunch failed: {type(e).__name__}: {e}"}
-    for _ in range(75):  # graphs capture + v3 DiT load: give ~150s
-        time.sleep(2)
-        if _cosy_health_ok():
-            return {"ok": True, "message": "CosyVoice restarted (model=%s)" % model}
-    return {"ok": False, "message": "relaunched, but :8001 not healthy in ~150s -- check "
-            "logs/cosyvoice_wsl.log: 'Available KV cache memory' must be positive (P15; load order "
-            "is NOT the likely cause -- re-measured 2026-07-17, vLLM loads fine second)"}
-
-
 def restart_tts() -> dict:
-    """Restart whichever TTS engine .env selects. CosyVoice keeps its own WSL-specific path
-    (above); a Windows-side engine (XTTS on :8004, in its own venv) is a plain kill + relaunch.
+    """Restart whichever TTS engine .env selects: a kill + relaunch of the registry's entry.
 
-    Everything that restarts TTS goes through here, so a preset switch on the xtts stack can no
-    longer relaunch CosyVoice -- which it did, silently, while the voice the user actually heard
-    came from an :8004 server the panel never touched."""
+    Everything that restarts TTS goes through here, and the engine comes from the registry
+    rather than a constant, so the panel can never restart one server while a different one
+    serves the voice the user actually hears."""
     plan = service_registry.resolve(read_env())
     svc = plan.get("tts")
     if not svc:
         return {"ok": False, "message": "TTS_PROVIDER=%r is not a known engine"
                                         % plan.get("tts_provider")}
-    if svc["kind"] == "wsl_script":
-        return restart_cosyvoice()
     problems = [p for p in plan["problems"] if p.startswith(svc["name"] + ":")]
     if problems:
         return {"ok": False, "message": "cannot start %s -- %s" % (svc["name"], "; ".join(problems))}
@@ -549,55 +433,28 @@ def restart_tts() -> dict:
                                     "logs/%s_restart.log" % (svc["name"], svc["port"], svc["name"])}
 
 
-def read_cosy_model() -> str:
-    """Current COSYVOICE_MODEL in .env (v2 | v3), default v2."""
-    return read_env().get("COSYVOICE_MODEL", "").strip() or "v2"
-
-
 # --------------------------------------------------------------------------- avatar presets
 # One GPU = one live avatar, so an "avatar preset" is a full backend swap: portrait (AVATAR_REF),
-# cloned voice (COSYVOICE_PROMPT_WAV/TEXT, delivered via the sourced _VOICE_ENV file), and language.
-# /studio/ is the single custom client page for every preset (/nimbus/ removed 2026-07-14 -- it was
-# a second ~740-line verbatim JS copy differing only in theme). voice_text is the EXACT transcript
-# of voice_wav (zero-shot needs it) in SIMPLIFIED zh (the clean CosyVoice path; Traditional garbles
-# -- P43). No <|endofprompt|> marker: that is v3-only.
+# cloned voice, and language. /studio/ is the single custom client page for every preset.
 #
-# A preset is engine-INDEPENDENT as an identity (a face + a voice + a language) but every asset it
-# needs is engine-SPECIFIC: CosyVoice clones from a WSL path plus an exact transcript, XTTS clones
-# zero-shot from a Windows path and needs no transcript, and Wav2Lip additionally needs a prebaked
-# face bbox (its runtime has no mediapipe). So the assets live under `voice`/`env` per engine, and
-# apply_preset REFUSES when the live stack lacks one -- it used to write CosyVoice's prompt file
-# unconditionally and report ok: True while the XTTS voice and the wav2lip face both stayed put.
+# A preset is engine-INDEPENDENT as an identity (a face + a voice + a language) but the assets it
+# needs are engine-SPECIFIC: XTTS clones zero-shot from a clip and needs no transcript, while
+# Wav2Lip additionally needs a prebaked face bbox (its runtime has no mediapipe). So the assets
+# live under `voice`/`env` per engine, and apply_preset REFUSES, naming the missing path, when
+# the live stack cannot serve one -- a preset that reports ok: True while changing neither the
+# face nor the voice is the failure this shape prevents.
+#
+# To add your own: drop a portrait in assets/, bake a bbox with
+# local_services/wav2lip_server/prep/detect_face.py, put a clean 6-20s voice clip in
+# tts/xtts-server/, and add an entry here.
 PRESETS = {
     "nimbus": {
-        "label": "Nimbus -- weather presenter (female)",
+        "label": "Nimbus -- AI assistant",
         "page": "/studio/",
         "env": {"AVATAR_REF": "assets/avatar_studio_match.png",
                 "AVATAR_BBOX_JSON": "assets/avatar_studio_match.bbox.json",
-                "LANGUAGE": "en", "LLM_PROVIDER": "openrouter"},
-        "voice": {
-            "cosyvoice": {
-                "wav": "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/CosyVoice/asset/pro_ref.wav",
-                "text": "你好，我是你的AI虚拟助手，很高兴见到你。今天天气不错，有什么我可以帮你的",
-            },
-            # The SAME voice identity as CosyVoice's, so the preset sounds like itself on either
-            # engine. XTTS clones zero-shot, so it needs the clip only -- no transcript.
-            "xtts": {"wav": "tts/xtts-server/nimbus_ref.wav"},
-        },
-    },
-    "leo": {
-        "label": "Leo -- AI assistant (his face + voice, zh)",
-        "page": "/studio/",
-        "env": {"AVATAR_REF": "assets/avatar_leo.png",
-                "AVATAR_BBOX_JSON": "assets/avatar_leo.bbox.json",
                 "LANGUAGE": "zh", "LLM_PROVIDER": "openrouter"},
-        "voice": {
-            "cosyvoice": {
-                "wav": "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/CosyVoice/asset/leo_ref.wav",
-                "text": "我是国家灾害防救科技中心副主任张国浩，目前也是国立清华大学工业工程与工程管理学系的特聘教授。",
-            },
-            "xtts": {"wav": "tts/xtts-server/leo_ref.wav"},
-        },
+        "voice": {"xtts": {"wav": "tts/xtts-server/nimbus_ref.wav"}},
     },
 }
 
@@ -606,14 +463,6 @@ def read_preset() -> str:
     """Active preset name from .env (AVATAR_PRESET), default 'nimbus'."""
     p = read_env().get("AVATAR_PRESET", "").strip().lower()
     return p if p in PRESETS else "nimbus"
-
-
-def _write_voice_env(voice: dict) -> None:
-    """Write the WSL-sourced voice file (UTF-8, no BOM, LF) -- keeps the CJK transcript OFF the
-    WSL command line. restart_cosyvoice `source`s it so the prompt wav/text reach the engine."""
-    body = ('COSYVOICE_PROMPT_WAV="%s"\nCOSYVOICE_PROMPT_TEXT="%s"\n'
-            % (voice["wav"], voice["text"]))
-    _VOICE_ENV.write_bytes(body.encode("utf-8"))
 
 
 def _kill_port(port: int) -> None:
@@ -663,7 +512,8 @@ def apply_preset(name: str) -> dict:
         missing.append("voice clip %s" % (REPO / voice["wav"]))
     for key in ("AVATAR_REF", "AVATAR_BBOX_JSON"):
         rel = preset["env"].get(key)
-        # The bbox is required only by wav2lip; MuseTalk finds the face itself with landmarks.
+        # The bbox is required only by wav2lip -- an engine that finds the face itself would not
+        # need one, so this is checked per engine rather than assumed.
         if not rel or (key == "AVATAR_BBOX_JSON" and (avatar_svc or {}).get("name") != "wav2lip"):
             continue
         if not (REPO / rel).exists():
@@ -676,8 +526,6 @@ def apply_preset(name: str) -> dict:
     if tts_engine == "xtts":
         updates["XTTS_PROMPT_WAV"] = voice["wav"]
     write_env(updates)
-    if tts_engine == "cosyvoice":
-        _write_voice_env(voice)
     if avatar_svc:
         _kill_port(avatar_svc["port"])   # it must restart anyway for the new portrait; freeing it
                                          # first is also VRAM insurance (not required since P15 was
@@ -725,10 +573,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         if self.path == "/config":
-            # (No separate ttsProvider field: TTS_PROVIDER is already in `values`, and the
-            #  client gates the CosyVoice cards off that -- which also tracks unsaved edits.)
             return self._send(200, {"fields": FIELDS, "sections": SECTIONS, "values": read_env(),
-                                    "graphs": read_graphs(), "cosyModel": read_cosy_model(),
                                     "split": read_split(), "preset": read_preset(),
                                     "presets": [{"name": k, "label": v["label"], "page": v["page"]}
                                                 for k, v in PRESETS.items()]})
@@ -745,24 +590,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "changed": changed, "values": read_env()})
         if self.path == "/restart":
             return self._send(200, restart_pipeline())
-        if self.path == "/graphs":
-            on = bool((self._body() or {}).get("on"))
-            write_graphs(on)
-            res = restart_cosyvoice()
-            res["graphs"] = read_graphs()
-            return self._send(200, res)
-        if self.path == "/cosy-model":
-            model = str((self._body() or {}).get("model", "")).strip()
-            if model not in ("v2", "v3"):
-                return self._send(400, {"ok": False, "message": "model must be v2 or v3"})
-            write_env({"COSYVOICE_MODEL": model})   # persist so the next full launch matches
-            res = restart_cosyvoice()               # forwards COSYVOICE_MODEL from .env
-            res["cosyModel"] = read_cosy_model()
-            return self._send(200, res)
         if self.path == "/avatar-split":
             on = bool((self._body() or {}).get("on"))
             write_env({"AVATAR_SPLIT": "1" if on else "0"})   # persist for the next full launch
-            res = restart_avatar()                  # relaunch :8002 with the new AVATAR_SPLIT
+            res = restart_avatar()                  # relaunch the avatar with the new AVATAR_SPLIT
             if res.get("ok"):
                 pres = restart_pipeline()           # pipeline re-reads .env (video_out size) + reconnects
                 res["ok"] = bool(pres.get("ok"))
