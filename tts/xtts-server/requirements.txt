@@ -1,13 +1,13 @@
 # XTTS-v2 server deps. Install into a DEDICATED env, never the pipeline's system Python:
 # coqui-tts pins transformers<5 while the pipeline runs 5.8.1, so a shared install silently
-# downgrades it. This box uses E:\Claude\_envs\xtts (NOT %TEMP% -- a previous venv lived there
+# downgrades it. Use a dedicated path such as E:\Claude\_envs\xtts (NOT %TEMP% -- a venv lived there
 # and Windows cleaned it, leaving a directory with no pyvenv.cfg).
 #
 # THE GPU IS NOT OPTIONAL. On CPU torch, XTTS generates SLOWER THAN REALTIME (measured
 # 2026-07-27: RTF 1.58 short / 2.96 long -- a 9.9s reply took 29.3s to synthesize), so a
 # streaming turn underruns and the voice pauses mid-sentence under `steady` sync. The fast
 # TTFB hides this completely; only RTF exposes it. On CUDA the same clips run RTF 0.39 / 0.35
-# (29.3s -> 3.3s) with TTFB 0.14-0.35s. Cost is ~2.9GB VRAM alongside MuseTalk.
+# (29.3s -> 3.3s) with TTFB 0.14-0.35s. Cost is ~2.9GB VRAM alongside the avatar.
 #
 # THE TORCH TRIO IS A MATCHED SET -- installing any one alone breaks the others:
 #   torch/torchaudio must share a build (a 2.13+cpu torch beside a 2.11+cu128 torchaudio

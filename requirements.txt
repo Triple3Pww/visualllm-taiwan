@@ -1,3 +1,8 @@
+# Pipeline environment (system Python 3.11). The TTS and avatar servers have their own
+# requirements files -- see tts/xtts-server/requirements.txt and
+# local_services/wav2lip_server/requirements.txt. They are deliberately separate: coqui-tts
+# pins transformers<5 while this environment runs 5.x, so they cannot share one env.
+
 # --- Core orchestration ----------------------------------------------------
 # Pipecat is the real-time voice+video agent framework that wires every stage
 # together (VAD, STT, LLM, TTS, avatar) with streaming + barge-in built in.
@@ -5,8 +10,8 @@
 # NOTE: Pipecat's import paths move between releases. Pin to whatever version
 # you actually install and verify with:
 #     python -c "import pipecat; print(pipecat.__version__)"
-# The extras below pull in the provider SDKs used by the Phase 1 prototype.
-pipecat-ai[silero,deepgram,openai,elevenlabs,webrtc]==1.3.0
+# `python -m scripts.preflight` resolves every fragile import without keys or network.
+pipecat-ai[silero,deepgram,openai,webrtc]==1.3.0
 
 # Local WebRTC transport + dev client (serves the browser client for local dev).
 # The runner mounts pipecat_ai_prebuilt.frontend, so this is the package needed.
@@ -16,20 +21,14 @@ pipecat-ai-prebuilt
 python-dotenv>=1.0.1
 loguru>=0.7.2
 
-# --- Local OFFLINE streaming STT (STT_PROVIDER=sherpa) ----------------------
-# In-process, CPU, ~0 VRAM. sherpa-onnx runs a streaming zipformer; opencc maps
-# zh output to Traditional (zh-TW). Download the model under models/ (see INSTALL.md).
-sherpa-onnx>=1.10
-opencc-python-reimplemented
+# --- Local OFFLINE STT (STT_PROVIDER=faster_whisper) ------------------------
+# CTranslate2 Whisper on the CPU, with its own Silero VAD as the endpoint detector.
+# Whisper weights download on first use and cache under ~/.cache/huggingface.
+faster-whisper>=1.0.0
+silero-vad
+opencc-python-reimplemented   # zh -> zh-TW (STT output) and zh-TW -> zh (TTS input)
 
-# --- Direct deps used by local service modules (transitive via pipecat but pinned here) ---
-aiohttp           # cosyvoice_tts.py HTTP streaming client
-numpy             # musetalk_video.py audio/frame processing
-websockets        # musetalk_video.py WebSocket to avatar server
-
-# --- Phase 2/3 local models (install when you reach those phases) ----------
-# Uncomment as needed; these are heavy and GPU-specific.
-# faster-whisper>=1.0.0          # local English/zh STT
-# funasr>=1.1.0                  # streaming Mandarin STT (Paraformer)
-# cosyvoice                       # local zh-TW streaming TTS (install from source)
-# torch --index-url https://download.pytorch.org/whl/cu124   # match your CUDA
+# --- Direct deps used by local service modules (transitive via pipecat, pinned here) ---
+aiohttp           # xtts_tts.py HTTP streaming client
+numpy             # avatar_client.py audio/frame processing
+websockets        # avatar_client.py WebSocket to the avatar server
