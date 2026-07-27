@@ -1,38 +1,30 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Start the VisualLLm stack (the SELECTED avatar server + pipeline) with a durable log
+  Start the VisualLLm stack (the selected avatar server + pipeline) with a durable log
   file per process, wait until each is healthy, and print the URLs + log paths.
 
 .DESCRIPTION
-  Starts whichever avatar engine .env's AVATAR_PROVIDER selects -- MuseTalk in its
-  `musetalk` conda env (:8002) or Wav2Lip in the system python (:8003) -- and the
-  pipeline in the system python, and propagates the avatar knobs (AVATAR_REF / size /
-  fps / lead / tail) from .env to the OS environment: the avatar servers read OS env
-  ONLY (no python-dotenv in those envs), so without this they would use their built-in
-  defaults and mismatch the pipeline/transport.
+  Starts the avatar engine .env's AVATAR_PROVIDER selects (Wav2Lip, system python,
+  :8003) and the pipeline, and propagates the avatar knobs (AVATAR_REF / size / fps /
+  lead / tail) from .env to the OS environment: the avatar server reads OS env ONLY
+  (no python-dotenv there), so without this it would use its built-in defaults and
+  mismatch the pipeline/transport.
 
   WHICH ENGINE TO START IS NOT DECIDED HERE. local_services/service_registry.py owns
   that table and this script reads it (--json), so the launcher, the config panel and
-  pipeline/config.py can never disagree about which process serves which port. Before
-  that, this script started MuseTalk unconditionally while .env selected Wav2Lip, so a
-  one-click launch produced no avatar at all -- and left MuseTalk holding ~3.3GB of VRAM
-  that nothing was using.
+  pipeline/config.py can never disagree about which process serves which port. A
+  provider table in PowerShell and another in Python is how a launcher comes to start
+  one engine while .env selects another.
 
   Each process writes two kinds of log under logs\ :
     <name>.log              structured loguru (rotated, full tracebacks, uvicorn)
     <name>.out/.err.log     raw stdout/stderr (also catches native mediapipe/onnx spew)
 
-.PARAMETER MusetalkPython
-  Override the python.exe of the 'musetalk' conda env. Empty = whatever the registry
-  says (the normal case; it holds the same default this parameter used to).
-
 .EXAMPLE
   .\scripts\run.ps1
 #>
-param(
-    [string]$MusetalkPython = ""
-)
+param()
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -50,7 +42,7 @@ function Get-EnvVal([string]$key) {
     return $null
 }
 
-# Propagate avatar knobs from .env to BOTH child processes. The MuseTalk server reads
+# Propagate avatar knobs from .env to BOTH child processes. The avatar server reads
 # these from the OS environment ONLY (no .env loading in its conda env); without this
 # it would use its built-in defaults and mismatch the pipeline/transport.
 function Set-EnvFromDotenv([string]$key) {
@@ -87,31 +79,22 @@ if (-not $avatar) {
     Write-Host "ERROR: AVATAR_PROVIDER does not name a known engine -- nothing to start." -ForegroundColor Red
     exit 1
 }
-if ($MusetalkPython -and $avatar.name -eq "musetalk") { $avatar.python = $MusetalkPython }
 Write-Host ("Avatar engine: {0} ({1}) on :{2}" -f $avatar.name, $avatar.label, $avatar.port) -ForegroundColor Cyan
 # The avatar stage's knobs are ALL AVATAR_* -- one prefix for the whole stage, whichever engine
-# is live. An engine that cannot honour one (Wav2Lip has no TRT/GPU-composite/idle loop) SAYS SO
-# at startup rather than ignoring it silently. Split mode matters most here: forward it to the
+# is live. An engine that cannot honour one SAYS SO at startup rather than ignoring it
+# silently. Split mode matters most here: forward it to the
 # pipeline but not the server and the pipeline sizes the video track to the crop (256) while the
 # server still streams full 512 frames -- a size mismatch that renders NO video (voice fine).
+# Keep this list in step with avatar_env.SERVER_KNOBS: a knob missing here never reaches the
+# server, so it silently keeps the server's built-in default while .env says otherwise.
 $avatarKnobs = @(
     "AVATAR_REF", "AVATAR_BBOX_JSON", "AVATAR_SIZE", "AVATAR_FPS", "AVATAR_SEG_FRAMES",
-    "AVATAR_BATCH", "AVATAR_PAD_LEFT", "AVATAR_PAD_RIGHT", "AVATAR_EXTRA_MARGIN",
-    "AVATAR_PARSING_MODE", "AVATAR_BASE_MAX", "AVATAR_SPLIT", "AVATAR_SPLIT_SIZE",
-    "AVATAR_IDLE_WATCHDOG_S", "AVATAR_IDLE_GRACE", "AVATAR_IDLE_MOTION", "AVATAR_IDLE_FRAMES",
-    "AVATAR_IDLE_GAIN", "AVATAR_LEAD_FRAMES", "AVATAR_END_TAIL_FRAMES", "AVATAR_OUT_Q",
-    "AVATAR_PROFILE", "AVATAR_TRT", "AVATAR_GPU_COMPOSITE", "AVATAR_FREE_TORCH"
+    "AVATAR_BATCH", "AVATAR_BASE_MAX", "AVATAR_SPLIT", "AVATAR_SPLIT_SIZE",
+    "AVATAR_IDLE_WATCHDOG_S", "AVATAR_IDLE_GRACE", "AVATAR_LEAD_FRAMES",
+    "AVATAR_END_TAIL_FRAMES", "AVATAR_OUT_Q", "AVATAR_PROFILE"
 )
 foreach ($k in $avatarKnobs) { Set-EnvFromDotenv $k }
-# Deprecated MUSETALK_* spellings, still forwarded so an un-migrated .env reaches the servers
-# (they accept both and warn once). An absent key is a no-op, so this costs nothing after migration.
-foreach ($k in $avatarKnobs) {
-    if ($k -like "AVATAR_*" -and $k -ne "AVATAR_REF" -and $k -ne "AVATAR_BBOX_JSON") {
-        Set-EnvFromDotenv ("MUSETALK_" + $k.Substring(7))
-    }
-}
-# (No STT server to start: deepgram is cloud, sherpa runs in-process in the pipeline.
-#  The funasr server + its launch block were removed 2026-07-14 with the provider branch.)
+# (No STT server to start: faster-whisper runs in-process in the pipeline, deepgram is cloud.)
 
 function Test-PortBusy([int]$port) {
     # netstat (native), NOT Get-NetTCPConnection: the CIM cmdlet hangs tens of
@@ -165,10 +148,9 @@ foreach ($p in @(7860, $avatar.port)) {
     Write-Host ("  port {0} freed." -f $p) -ForegroundColor Green
 }
 
-# Stop the avatar engine we are NOT using. One GPU runs one avatar, and the idle engine is not
-# harmless: during the 2026-07-28 review BOTH :8002 and :8003 were up on the same portrait, with
-# MuseTalk burning ~3.3GB of a shared 16GB card that nothing was rendering on. It also hides the
-# F1 bug itself -- with both listening, a launcher that starts the wrong one still "works".
+# Stop any avatar engine we are NOT using. One GPU runs one avatar, and an idle engine is not
+# harmless: it holds GPU memory nothing is rendering on, AND it hides a launcher bug -- with two
+# engines listening, a launcher that starts the wrong one still appears to work.
 foreach ($nm in $plan.avatar_ports.PSObject.Properties.Name) {
     $otherPort = $plan.avatar_ports.$nm
     if ($otherPort -eq $avatar.port) { continue }
@@ -178,8 +160,8 @@ foreach ($nm in $plan.avatar_ports.PSObject.Properties.Name) {
     }
 }
 
-# 1) Avatar server -- whichever engine .env selected, in ITS python (musetalk needs its conda env;
-#    wav2lip runs in the system python), unbuffered (-u) so logs are live.
+# 1) Avatar server -- whichever engine .env selected, in the interpreter the registry names for
+#    it, unbuffered (-u) so logs are live.
 if ($avatar.python -ne "python" -and -not (Test-Path $avatar.python)) {
     Write-Host ("ERROR: {0} python not found at {1}." -f $avatar.name, $avatar.python) -ForegroundColor Red
     exit 1

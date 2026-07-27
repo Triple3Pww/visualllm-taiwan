@@ -5,8 +5,8 @@
 
 .DESCRIPTION
   Brings up the whole system in order and opens the client in the browser:
-    1. The SELECTED TTS server      (CosyVoice in WSL :8001, or XTTS :8004)
-    2. The SELECTED avatar + pipeline (delegates to scripts\run.ps1 -> :8002 or :8003, + :7860)
+    1. The TTS server               (XTTS :8004)
+    2. The avatar server + pipeline (delegates to scriptsun.ps1 -> :8003, + :7860)
     3. Web config panel             (:7870)
     4. Cloudflare quick tunnel      (public https://<random>.trycloudflare.com link)
     5. Opens http://localhost:7860/client/
@@ -17,30 +17,11 @@
 .NOTES
   WHICH servers those are is decided by local_services/service_registry.py, from .env's
   TTS_PROVIDER + AVATAR_PROVIDER -- not by this script. A selection this box cannot serve is
-  reported in red and NOT substituted with a different engine (P60: a control surface that
-  cannot fail visibly will mislead). The launch still continues, because the config panel it
-  brings up at step 3 is the tool for repairing .env.
-
-  CosyVoice lives in WSL and is reached over the WSL IP in .env COSYVOICE_URL (NOT
-  localhost -- WSL2's localhost relay buffers the audio stream). The WSL NAT IP
-  changes on `wsl --shutdown`/reboot, so the launcher RECONCILES the .env value
-  against the live `wsl hostname -I` on every start (Sync-CosyVoiceUrl) -- a stale
-  IP used to mean a silently mute bot until someone updated it by hand.
+  reported in red and NOT substituted with a different engine: a control surface that cannot
+  fail visibly will mislead. The launch still continues, because the config panel it brings up
+  at step 3 is the tool for repairing .env.
 #>
-param(
-    # Empty = whatever local_services/service_registry.py says (the normal case; it holds the
-    # same default this parameter used to). Pass a path only to override that one interpreter.
-    [string]$MusetalkPython = "",
-    [string]$WslDistro      = "Ubuntu",
-    [string]$CosyRunScript  = "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/run_vllm_server.sh",
-    # The avatar-preset voice file the config panel writes (COSYVOICE_PROMPT_WAV/TEXT for the
-    # active preset). We SOURCE it before launching CosyVoice so a plain launch uses the preset's
-    # cloned voice -- without this, launch.ps1 started the engine with NO prompt env, so it fell
-    # back to the default pro_ref.wav (= the Nimbus voice) even when the Leo preset was active:
-    # "Leo face, Nimbus voice". The config panel's restart_cosyvoice already sources this; the
-    # launcher did not. WSL path.
-    [string]$CosyVoiceEnv   = "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/.preset_voice.env"
-)
+param()
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
@@ -55,37 +36,6 @@ function Get-EnvVal([string]$key) {
     $m = Select-String -Path $envFile -Pattern ("^\s*{0}\s*=\s*(.+?)\s*(?:#.*)?$" -f [regex]::Escape($key)) -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($m) { return $m.Matches[0].Groups[1].Value.Trim() }
     return $null
-}
-
-# Reconcile a stale WSL IP in .env COSYVOICE_URL against the LIVE `wsl hostname -I`.
-# Root cause this closes: the URL must carry WSL's NAT IP (localhost is deliberate only for
-# the Windows fallback server -- the WSL2 localhost relay buffers the audio stream ~2s), but
-# that IP is DHCP-assigned and changes on `wsl --shutdown`/reboot; a stale value fails as a
-# silently mute bot (":8001 unreachable" in pipeline.log). Rewrites ONLY the IP inside the
-# COSYVOICE_URL line (comment + the rest of .env untouched, UTF-8 no BOM preserved for the
-# CJK comments) and returns the URL to use. Best-effort: any failure returns the original
-# unchanged -- never blocks the launch. Non-IP hosts (localhost / a hostname) are left alone.
-function Sync-CosyVoiceUrl([string]$url) {
-    if (-not $url -or $url -notmatch '^http://(\d{1,3}(?:\.\d{1,3}){3}):(\d+)') { return $url }
-    $oldIp = $Matches[1]
-    $port  = $Matches[2]
-    try {
-        $env:WSL_UTF8 = "1"   # wsl.exe otherwise emits UTF-16 into a redirected pipe
-        $live = (& wsl.exe -d $WslDistro -e hostname -I 2>$null | Out-String)
-        $liveIp = (($live -replace "`0", "").Trim() -split '\s+')[0]
-        if ($liveIp -notmatch '^\d{1,3}(?:\.\d{1,3}){3}$' -or $liveIp -eq $oldIp) { return $url }
-        $enc = New-Object System.Text.UTF8Encoding($false)
-        $lines = [System.IO.File]::ReadAllLines($envFile, $enc)
-        for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match '^\s*COSYVOICE_URL\s*=') {
-                $lines[$i] = $lines[$i].Replace(("http://{0}:{1}" -f $oldIp, $port),
-                                                ("http://{0}:{1}" -f $liveIp, $port))
-            }
-        }
-        [System.IO.File]::WriteAllLines($envFile, $lines, $enc)
-        Write-Host ("  COSYVOICE_URL: WSL IP drifted {0} -> {1}; .env updated." -f $oldIp, $liveIp) -ForegroundColor Yellow
-        return $url.Replace(("http://{0}:{1}" -f $oldIp, $port), ("http://{0}:{1}" -f $liveIp, $port))
-    } catch { return $url }
 }
 
 # True when an HTTP GET returns 200 (health probes). A 503/refused throws -> $false.
@@ -142,16 +92,14 @@ Write-Host "   VisualLLm -- full-stack one-click launcher"   -ForegroundColor Cy
 Write-Host "===============================================" -ForegroundColor Cyan
 Write-Host ""
 
-$startedWsl = $null
 $startedTtsPort = $null   # set when WE started a Windows-side TTS, so shutdown only stops ours
 
 # ---------------------------------------------------------------------------
-# 1) CosyVoice TTS in WSL (only when it is the selected provider).
+# 1) The TTS server.
 # ---------------------------------------------------------------------------
 $plan        = Get-LaunchPlan
 $tts         = $plan.tts
 $ttsProvider = $plan.tts_provider
-$cosyUrl     = Get-EnvVal "COSYVOICE_URL"
 # .env selecting something this box cannot start must be VISIBLE. Never fail the launch on it
 # (the config panel below is the repair tool) and never substitute a different engine -- that
 # silent substitution is precisely the P60 class of bug.
@@ -160,43 +108,7 @@ if ($plan.problems.Count -gt 0) {
     foreach ($p in $plan.problems) { Write-Host ("  - {0}" -f $p) -ForegroundColor Red }
     Write-Host ""
 }
-if ($ttsProvider -eq "cosyvoice" -and $cosyUrl) {
-    $cosyUrl = Sync-CosyVoiceUrl $cosyUrl   # heal a stale WSL IP before any health check
-    $health = "$cosyUrl/health"
-    Write-Host "[1/5] CosyVoice TTS ($cosyUrl)" -ForegroundColor Cyan
-    if (Test-Url $health) {
-        Write-Host "  already up -- reusing." -ForegroundColor Green
-    } else {
-        Write-Host "  starting in WSL ($WslDistro) -- a separate window will show its logs..."
-        # COSYVOICE_MODEL (.env) selects the model: v2 (default) or v3 (Fun-CosyVoice3-0.5B).
-        # Forwarded as an env prefix; run_vllm_server.sh expands it into MODEL_DIR + PROMPT_TEXT.
-        $cosyModel = Get-EnvVal "COSYVOICE_MODEL"
-        # Source the active preset's voice file first (set -a auto-exports COSYVOICE_PROMPT_WAV/TEXT
-        # to the bash-script child) so the launcher honors the selected voice, same as the config
-        # panel's restart_cosyvoice. No-op if the file doesn't exist (never applied a preset).
-        $src = "set -a; [ -f $CosyVoiceEnv ] && . $CosyVoiceEnv; set +a; "
-        if ($cosyModel) {
-            Write-Host "  COSYVOICE_MODEL=$cosyModel" -ForegroundColor DarkGray
-            $inner = "$src COSYVOICE_MODEL=$cosyModel bash $CosyRunScript"
-        } else {
-            $inner = "$src bash $CosyRunScript"
-        }
-        # tee the server output to a durable log: the WSL window closes when the server
-        # crashes, and without this the crash reason vanishes with it (2026-07-14: a stale
-        # .preset_voice.env path crashed startup ~40s in and left NOTHING to diagnose from).
-        $inner = "$inner 2>&1 | tee -a /mnt/e/Claude/VisualLLm/logs/cosyvoice_wsl.log"
-        $cmd = ('-d {0} -e bash -c "{1}"' -f $WslDistro, $inner)
-        $startedWsl = Start-Process -FilePath "wsl.exe" -ArgumentList $cmd -PassThru
-        Write-Host "  loading the TTS model (this takes ~1-3 min on first start)..."
-        $ok = $false
-        for ($i = 0; $i -lt 120; $i++) {   # ~240s budget
-            Start-Sleep -Seconds 2
-            if (Test-Url $health) { $ok = $true; break }
-        }
-        if ($ok) { Write-Host "  CosyVoice ready." -ForegroundColor Green }
-        else { Write-Host "  TTS not healthy yet -- the bot may be silent until it finishes loading (check the WSL window)." -ForegroundColor Yellow }
-    }
-} elseif ($tts -and $tts.kind -eq "win_python") {
+if ($tts -and $tts.kind -eq "win_python") {
     # A Windows-side TTS server (today: XTTS on :8004, in its OWN venv -- coqui-tts pins
     # transformers<5 while the pipeline runs 5.8.1, so it can never share the system python).
     # This branch did not exist until 2026-07-28: TTS_PROVIDER=xtts fell into the `else` below
@@ -238,10 +150,10 @@ if ($ttsProvider -eq "cosyvoice" -and $cosyUrl) {
 Write-Host ""
 
 # ---------------------------------------------------------------------------
-# 2) MuseTalk avatar + pipeline (run.ps1 owns the env propagation + health waits).
+# 2) Avatar server + pipeline (run.ps1 owns the env propagation + health waits).
 # ---------------------------------------------------------------------------
 Write-Host ("[2/5] Avatar server ({0}) + pipeline (via run.ps1)" -f $plan.avatar_provider) -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot "run.ps1") -MusetalkPython $MusetalkPython
+& (Join-Path $PSScriptRoot "run.ps1")
 # The pipeline IS the system: with :7860 dead there is no client and nothing for the tunnel to
 # serve. HEALTH-PROBE it rather than trust run.ps1's exit code -- run.ps1 returns 0 even when the
 # pipeline fails to bind (it only warns), so the probe is the honest signal and the exit code
@@ -254,7 +166,7 @@ Write-Host ("[2/5] Avatar server ({0}) + pipeline (via run.ps1)" -f $plan.avatar
 $pipelineUp = Test-Url "http://127.0.0.1:7860/client/"
 if (-not $pipelineUp) {
     Write-Host "  PIPELINE DID NOT START (:7860 not serving) -- check logs\pipeline.err.log" -ForegroundColor Red
-    Write-Host "  and logs\musetalk.err.log. The config panel still comes up so you can fix .env." -ForegroundColor Red
+    Write-Host "  and logsvatar.err.log. The config panel still comes up so you can fix .env." -ForegroundColor Red
 }
 Write-Host ""
 
@@ -354,14 +266,13 @@ Read-Host "Press Enter to STOP everything and exit (closing this window also sto
 Write-Host "Shutting down..." -ForegroundColor Yellow
 Stop-Port 7860      # pipeline / client
 Stop-Port 7870      # config panel
-# BOTH avatar ports, not just :8002. This window is the system's off switch, and stopping only
-# the engine we happened to hardcode left the other one holding GPU memory after "shutdown".
+# EVERY avatar port the registry knows, never a hardcoded one. This window is the system's off
+# switch, and stopping only the engine a script happened to name leaves another holding GPU
+# memory after "shutdown".
 foreach ($nm in $plan.avatar_ports.PSObject.Properties.Name) { Stop-Port $plan.avatar_ports.$nm }
-# Only a TTS server WE started (XTTS et al). CosyVoice lives in WSL and cannot be port-killed
-# from Windows -- see the closing note below.
+# Only a TTS server WE started -- an already-running one was somebody else's to stop.
 if ($startedTtsPort) { Stop-Port $startedTtsPort }
 if ($tunnel -and $tunnel.Process) { try { Stop-Process -Id $tunnel.Process.Id -Force -ErrorAction SilentlyContinue } catch { } }
 if ($cp) { try { Stop-Process -Id $cp.Id -Force -ErrorAction SilentlyContinue } catch { } }
-if ($startedWsl) { try { Stop-Process -Id $startedWsl.Id -Force -ErrorAction SilentlyContinue } catch { } }
-Write-Host "Stopped. (CosyVoice inside WSL may keep running -- 'wsl --shutdown' to fully stop it.)" -ForegroundColor DarkGray
+Write-Host "Stopped." -ForegroundColor DarkGray
 Start-Sleep -Seconds 1
