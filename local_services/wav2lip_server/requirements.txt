@@ -1,0 +1,7 @@
+torch
+opencv-python-headless
+librosa
+numpy
+fastapi
+uvicorn
+websockets

@@ -1,0 +1,24 @@
+.env
+.env.bak*
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+logs/
+output/
+
+# Binary weights are fetched by SETUP.md, never committed (~145 MB).
+local_services/wav2lip_server/checkpoints/
+tts/xtts-server/outputs/
+
+# Media is ignored by default, but the three shipped assets are source, not
+# artifacts: the repo is not runnable without them.
+*.wav
+*.mp4
+*.png
+*.jpg
+*.jpeg
+!assets/avatar_studio_match.png
+!tts/xtts-server/nimbus_ref.wav
+!samples/zh_question.wav

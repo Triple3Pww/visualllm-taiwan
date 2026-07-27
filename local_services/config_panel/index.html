@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VisualLLm - Config</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --line:#27303b; --ink:#e6edf3; --dim:#8b98a5;
+         --accent:#3b82f6; --ok:#2ea043; --off:#6e7681; --warn:#d29922; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--bg); color:var(--ink);
+        font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; }
+  .wrap{ max-width:760px; margin:0 auto; padding:24px 18px 80px; }
+  h1{ font-size:22px; margin:0 0 2px; }
+  .sub{ color:var(--dim); font-size:13px; margin-bottom:20px; }
+  .status{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+  .pill{ display:flex; align-items:center; gap:6px; background:var(--panel);
+         border:1px solid var(--line); border-radius:999px; padding:5px 11px; font-size:12.5px; }
+  .dot{ width:9px; height:9px; border-radius:50%; background:var(--off); }
+  .dot.up{ background:var(--ok); box-shadow:0 0 6px #2ea04388; }
+  .card{ background:var(--panel); border:1px solid var(--line); border-radius:12px;
+         padding:16px 18px; margin-bottom:16px; }
+  .card h2{ font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim);
+            margin:0 0 14px; }
+  .row{ display:grid; grid-template-columns:160px 1fr; gap:12px; align-items:start;
+        padding:9px 0; border-top:1px solid var(--line); }
+  .row:first-of-type{ border-top:0; }
+  .lab{ padding-top:7px; }
+  .lab b{ font-weight:600; } .lab .h{ display:block; color:var(--dim); font-size:11.5px; margin-top:2px; }
+  select,input{ width:100%; background:var(--bg); color:var(--ink); border:1px solid var(--line);
+                border-radius:8px; padding:8px 10px; font:inherit; }
+  select:focus,input:focus{ outline:0; border-color:var(--accent); }
+  input.changed,select.changed{ border-color:var(--warn); }
+  details{ margin-bottom:16px; } summary{ cursor:pointer; color:var(--dim); font-size:13px;
+           padding:6px 0; user-select:none; }
+  /* Advanced knobs fold inside their own section card, so a stage's settings stay in one place. */
+  details.adv{ margin:2px 0 0; border-top:1px solid var(--line); }
+  details.adv summary{ font-size:12.5px; padding:8px 0 2px; }
+  details.adv[open] summary{ margin-bottom:2px; }
+  details.adv .row:first-of-type{ border-top:1px solid var(--line); }
+  details.adv .lab b{ font-weight:500; color:var(--dim); }
+  details.adv .lab .h{ color:var(--off); }
+  /* Action cards (preset / model / graphs / split) nest inside their section's slot. They
+     restart a service rather than just writing .env, so they read as a distinct control. */
+  .slot:not(:empty){ margin-top:12px; }
+  .card .card{ background:var(--bg); margin:0 0 8px; padding:12px 13px; }
+  .card .card:last-child{ margin-bottom:0; }
+  .card .card h2{ color:var(--accent); font-size:12px; margin-bottom:10px; }
+  .bar{ position:fixed; left:0; right:0; bottom:0; background:#0d1117ee; border-top:1px solid var(--line);
+        backdrop-filter:blur(8px); padding:12px 18px; display:flex; gap:10px; align-items:center;
+        justify-content:flex-end; }
+  .bar .msg{ margin-right:auto; font-size:13px; color:var(--dim); }
+  button{ border:0; border-radius:9px; padding:10px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  .save{ background:var(--accent); color:#fff; } .save:disabled{ opacity:.45; cursor:default; }
+  .restart{ background:#21262d; color:var(--ink); border:1px solid var(--line); }
+  .restart:disabled{ opacity:.5; cursor:default; }
+  a{ color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>VisualLLm - Config</h1>
+  <div class="sub">Edit <code>.env</code> and restart the pipeline. Changes apply after Restart. &middot;
+    <a href="/" target="_blank" id="clientLink">open client</a></div>
+
+  <div class="status" id="status"></div>
+
+  <!-- One card per section, built by render(). The action cards below start life in the stash
+       and are MOVED into their section's slot each render -- moving a node keeps its listeners,
+       whereas rebuilding them as innerHTML would silently drop every handler. -->
+  <div id="sections"></div>
+
+  <div id="cardStash" style="display:none">
+
+  <div class="card" id="presetCard" style="display:none">
+    <h2>Avatar preset</h2>
+    <div class="row">
+      <div class="lab"><b>Who is on screen</b><span class="h">One GPU = one live avatar, so a preset is a
+        full backend swap: portrait + cloned voice + language. <b>Nimbus</b> = female weather presenter;
+        <b>Leo</b> = his face + cloned voice, Chinese. Both open at <code>/studio</code> (the single
+        custom client page). Applying relaunches CosyVoice&rarr;avatar&rarr;pipeline in the safe order
+        (~2&ndash;4&nbsp;min, all three briefly stop). Then open that preset's page.</span></div>
+      <div>
+        <select id="presetSel"></select>
+        <button class="restart" id="presetApply" style="margin-top:8px; width:100%">Apply preset</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="modelCard" style="display:none">
+    <h2>CosyVoice model</h2>
+    <div class="row">
+      <div class="lab"><b>TTS model</b><span class="h">v2 (CosyVoice2-0.5B) or v3 (Fun-CosyVoice3-0.5B).
+        v3 costs ~+0.07&nbsp;s first-chunk TTFB (affordable). Lives in <code>.env</code> but
+        applying RESTARTS the WSL CosyVoice server (~1&nbsp;min, TTS briefly stops), not the pipeline.</span></div>
+      <div>
+        <select id="modelSel"><option value="v2">v2 (CosyVoice2)</option><option value="v3">v3 (CosyVoice3)</option></select>
+        <button class="restart" id="modelApply" style="margin-top:8px; width:100%">Apply + restart CosyVoice</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="graphsCard" style="display:none">
+    <h2>CosyVoice CUDA graphs</h2>
+    <div class="row">
+      <div class="lab"><b>CUDA graphs</b><span class="h">Faster + steadier TTS first-chunk
+        (2026-07-05 finding). Lives in <code>run_vllm_server.sh</code>, not <code>.env</code> &mdash;
+        applying RESTARTS the WSL CosyVoice server (~1&nbsp;min, TTS briefly stops), not the pipeline.</span></div>
+      <div>
+        <select id="graphsSel"><option value="on">on (graphs / EAGER=0)</option><option value="off">off (eager)</option></select>
+        <button class="restart" id="graphsApply" style="margin-top:8px; width:100%">Apply + restart CosyVoice</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="avatarSplitCard" style="display:none">
+    <h2>Avatar output</h2>
+    <div class="row">
+      <div class="lab"><b>Picture mode</b><span class="h">Full frame = today (both <code>/client</code> and
+        <code>/studio</code>). Split mouth-crop = crisp pristine background + only the mouth streamed,
+        composited in <code>/studio</code> ONLY (<code>/client</code> won't work). Applying RESTARTS the
+        avatar server (~1&nbsp;min) AND the pipeline. Needs a static portrait (Idle motion = 0). The
+        background gets sharp; the animated mouth stays 256&nbsp;px (model limit).</span></div>
+      <div>
+        <select id="splitSel"><option value="off">Full frame</option><option value="on">Split mouth-crop (/studio)</option></select>
+        <button class="restart" id="splitApply" style="margin-top:8px; width:100%">Apply + restart avatar</button>
+      </div>
+    </div>
+  </div>
+
+  </div><!-- /cardStash -->
+</div>
+
+<div class="bar">
+  <span class="msg" id="msg"></span>
+  <button class="restart" id="restartBtn" title="Kill + relaunch python -m pipeline.main">Restart pipeline</button>
+  <button class="save" id="saveBtn" disabled>Save</button>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+let FIELDS=[], SECTIONS=[], VALUES={}, dirty={}, GRAPHS=null, COSYMODEL="v2", SPLIT=false, PRESET="nimbus", PRESETS=[];
+
+function renderPreset(){
+  if(!PRESETS.length){ $("#presetCard").style.display="none"; return; }
+  $("#presetCard").style.display="";
+  $("#presetSel").innerHTML = PRESETS.map(p=>`<option value="${p.name}">${p.label}</option>`).join("");
+  $("#presetSel").value = PRESET;
+}
+
+// These two set only the VALUE -- render() owns whether the card is shown at all
+// (it hides both under TTS_PROVIDER=jaitts). They run after render() in load(), so
+// setting display here would silently undo that gating.
+function renderGraphs(){
+  if(GRAPHS===null) return;
+  $("#graphsSel").value = GRAPHS ? "on" : "off";
+}
+
+function renderModel(){
+  $("#modelSel").value = COSYMODEL;
+}
+
+function renderSplit(){
+  $("#avatarSplitCard").style.display="";
+  $("#splitSel").value = SPLIT ? "on" : "off";
+}
+
+// A field is shown only if every key in its `when` currently holds one of the listed
+// values. "*substr*" matches loosely (used for the OpenRouter-vs-Ollama base URL).
+// Evaluated against saved values WITH unsaved edits layered on top, so changing a
+// provider select re-renders the dependent rows right away.
+function current(){ return Object.assign({}, VALUES, dirty); }
+
+function visible(f){
+  if(!f.when) return true;
+  const cur = current();
+  return Object.entries(f.when).every(([k, accepted])=>{
+    const v = (cur[k] ?? "") + "";
+    return accepted.some(a =>
+      (a.startsWith("*") && a.endsWith("*")) ? v.includes(a.slice(1,-1)) : v === a);
+  });
+}
+
+function fieldRow(f){
+  // Render the UNSAVED value when there is one. Reading VALUES here instead made a re-render
+  // snap the control back to the saved value while `dirty` kept the new one -- so changing a
+  // provider showed the OLD choice next to rows already gated on the NEW one, and Save then
+  // wrote the value the page was not showing. Same reason `changed` is re-applied below: the
+  // amber "edited" border lives on the old node and dies with it.
+  const edited = (f.key in dirty);
+  const v = edited ? dirty[f.key] : (VALUES[f.key] ?? "");
+  const cls = edited ? ' class="changed"' : "";
+  const id = "f_"+f.key;
+  let ctrl;
+  if(f.type==="select"){
+    ctrl = `<select id="${id}" data-key="${f.key}"${cls}>`+
+      f.options.map(o=>`<option ${o===v?"selected":""}>${o}</option>`).join("")+
+      (f.options.includes(v)?"":`<option selected>${v}</option>`)+`</select>`;
+  } else {
+    const list = f.options ? `list="dl_${f.key}"` : "";
+    const dl = f.options ? `<datalist id="dl_${f.key}">`+f.options.map(o=>`<option value="${o}">`).join("")+`</datalist>` : "";
+    ctrl = `<input id="${id}" data-key="${f.key}"${cls} value="${(v+"").replace(/"/g,'&quot;')}" ${list} autocomplete="off">${dl}`;
+  }
+  return `<div class="row">
+    <div class="lab"><b>${f.label}</b>${f.help?`<span class="h">${f.help}</span>`:""}</div>
+    <div>${ctrl}</div></div>`;
+}
+
+// Advanced rows stay OPEN across a re-render if the user opened them -- a provider change
+// re-renders the whole page, and silently re-collapsing a section someone was working in
+// loses their place.
+let advOpen = {};
+
+function render(){
+  const shown = FIELDS.filter(visible);
+  // Park the action cards back in the stash BEFORE wiping #sections. After the previous render
+  // they live INSIDE it, so `innerHTML =` would destroy the nodes and every handler bound to
+  // them -- the first paint looks perfect and the cards vanish the moment a provider changes.
+  const stash = $("#cardStash");
+  document.querySelectorAll("#sections .slot > .card").forEach(el => stash.appendChild(el));
+  $("#sections").innerHTML = SECTIONS.map(s=>{
+    const mine = shown.filter(f=>f.section===s.id);
+    const cur  = mine.filter(f=>f.group==="curated");
+    const adv  = mine.filter(f=>f.group==="advanced");
+    // A section with no visible fields and no cards has nothing to say -- drop it entirely
+    // rather than leave an empty card (weather_chain hides most of the LLM rows, etc).
+    if(!mine.length && !s.cards.length) return "";
+    const advBlock = adv.length
+      ? `<details class="adv" data-sec="${s.id}" ${advOpen[s.id]?"open":""}>
+           <summary>${adv.length} advanced</summary>${adv.map(fieldRow).join("")}</details>`
+      : "";
+    return `<div class="card"><h2>${s.label}</h2>`+
+           cur.map(fieldRow).join("")+advBlock+
+           `<div class="slot" data-slot="${s.id}"></div></div>`;
+  }).join("");
+
+  // The model + graphs cards restart the WSL CosyVoice server, which isn't in the path
+  // under TTS_PROVIDER=jaitts -- applying them there would restart an unused service.
+  const cosy = ((current()["TTS_PROVIDER"] ?? "cosyvoice")+"") === "cosyvoice";
+  $("#modelCard").style.display  = cosy ? "" : "none";
+  $("#graphsCard").style.display = (cosy && GRAPHS!==null) ? "" : "none";
+  // Move each action card into its section's slot (see the stash comment in the markup).
+  SECTIONS.forEach(s=>{
+    const slot = document.querySelector(`.slot[data-slot="${s.id}"]`);
+    if(!slot) return;
+    s.cards.forEach(id=>{ const el=document.getElementById(id); if(el) slot.appendChild(el); });
+  });
+  document.querySelectorAll("details.adv").forEach(d=>{
+    d.addEventListener("toggle", ()=>{ advOpen[d.dataset.sec] = d.open; });
+  });
+  document.querySelectorAll("[data-key]").forEach(el=>{
+    el.addEventListener("input", ()=>{
+      const k=el.dataset.key;
+      if((el.value+"")!==((VALUES[k]??"")+"")) dirty[k]=el.value; else delete dirty[k];
+      el.classList.toggle("changed", k in dirty);
+      $("#saveBtn").disabled = Object.keys(dirty).length===0;
+      $("#msg").textContent = Object.keys(dirty).length ? Object.keys(dirty).length+" unsaved change(s)" : "";
+      // A provider change can show/hide other rows. Re-render, then restore focus so
+      // typing in a free-text field isn't interrupted mid-keystroke.
+      if(k==="TTS_PROVIDER" || FIELDS.some(f=>f.when && k in f.when)){
+        const id = el.id, pos = el.selectionStart;
+        render();
+        const back = document.getElementById(id);
+        if(back){ back.focus(); try{ back.setSelectionRange(pos,pos); }catch(e){} }
+      }
+    });
+  });
+}
+
+async function load(){
+  const c = await (await fetch("/config")).json();
+  FIELDS=c.fields; SECTIONS=c.sections||[]; VALUES=c.values; dirty={}; GRAPHS=c.graphs; COSYMODEL=c.cosyModel||"v2"; SPLIT=!!c.split;
+  PRESET=c.preset||"nimbus"; PRESETS=c.presets||[];
+  render(); renderPreset(); renderGraphs(); renderModel(); renderSplit();
+  $("#saveBtn").disabled=true; $("#msg").textContent="";
+}
+
+async function refreshStatus(){
+  const s = await (await fetch("/status")).json();
+  $("#status").innerHTML = Object.entries(s).map(([n,up])=>
+    `<span class="pill"><span class="dot ${up?"up":""}"></span>${n}</span>`).join("");
+}
+
+$("#saveBtn").addEventListener("click", async ()=>{
+  $("#saveBtn").disabled=true; $("#msg").textContent="saving...";
+  const r = await (await fetch("/save",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(dirty)})).json();
+  VALUES=r.values||VALUES; dirty={};
+  document.querySelectorAll(".changed").forEach(e=>e.classList.remove("changed"));
+  $("#msg").textContent = "saved: "+( (r.changed||[]).join(", ") || "no change")+" - click Restart to apply";
+});
+
+$("#restartBtn").addEventListener("click", async ()=>{
+  if(Object.keys(dirty).length && !confirm("You have unsaved changes. Restart without saving them?")) return;
+  $("#restartBtn").disabled=true; $("#restartBtn").textContent="restarting...";
+  $("#msg").textContent="restarting pipeline (~10-20s)...";
+  try{
+    const r = await (await fetch("/restart",{method:"POST"})).json();
+    $("#msg").textContent = r.message || (r.ok?"restarted":"restart failed");
+  }catch(e){ $("#msg").textContent="restart request error"; }
+  $("#restartBtn").disabled=false; $("#restartBtn").textContent="Restart pipeline";
+  refreshStatus();
+});
+
+$("#graphsApply").addEventListener("click", async ()=>{
+  const on = $("#graphsSel").value==="on";
+  if(on===GRAPHS){ $("#msg").textContent="CUDA graphs already "+(on?"on":"off"); return; }
+  if(!confirm((on?"ENABLE":"DISABLE")+" CUDA graphs? This restarts the WSL CosyVoice server (~1 min) and briefly stops TTS.")) return;
+  $("#graphsApply").disabled=true; $("#graphsApply").textContent="restarting CosyVoice (~1 min)...";
+  $("#msg").textContent="rewriting run_vllm_server.sh + relaunching WSL TTS...";
+  try{
+    const r = await (await fetch("/graphs",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({on})})).json();
+    if(r.graphs!==undefined && r.graphs!==null) GRAPHS=r.graphs;
+    renderGraphs();
+    $("#msg").textContent = r.message || (r.ok?"applied":"failed");
+  }catch(e){ $("#msg").textContent="graphs request error"; }
+  $("#graphsApply").disabled=false; $("#graphsApply").textContent="Apply + restart CosyVoice";
+  refreshStatus();
+});
+
+$("#modelApply").addEventListener("click", async ()=>{
+  const model = $("#modelSel").value;
+  if(model===COSYMODEL){ $("#msg").textContent="CosyVoice model already "+model; return; }
+  if(!confirm("Switch CosyVoice to "+model+"? This restarts the WSL TTS server (~1 min) and briefly stops TTS.")) return;
+  $("#modelApply").disabled=true; $("#modelApply").textContent="restarting CosyVoice (~1 min)...";
+  $("#msg").textContent="saving .env + relaunching WSL TTS as "+model+"...";
+  try{
+    const r = await (await fetch("/cosy-model",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({model})})).json();
+    if(r.cosyModel) COSYMODEL=r.cosyModel;
+    renderModel();
+    $("#msg").textContent = r.message || (r.ok?"applied":"failed");
+  }catch(e){ $("#msg").textContent="model request error"; }
+  $("#modelApply").disabled=false; $("#modelApply").textContent="Apply + restart CosyVoice";
+  refreshStatus();
+});
+
+$("#splitApply").addEventListener("click", async ()=>{
+  const on = $("#splitSel").value==="on";
+  if(on===SPLIT){ $("#msg").textContent="Avatar already "+(on?"split mouth-crop":"full frame"); return; }
+  if(!confirm((on?"ENABLE split mouth-crop (/studio ONLY -- /client stops working)":"Return to full frame")+"? This restarts the avatar server (~1 min) AND the pipeline.")) return;
+  $("#splitApply").disabled=true; $("#splitApply").textContent="restarting avatar (~1 min)...";
+  $("#msg").textContent="saving .env + relaunching avatar server + pipeline...";
+  try{
+    const r = await (await fetch("/avatar-split",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({on})})).json();
+    if(r.split!==undefined && r.split!==null) SPLIT=r.split;
+    renderSplit();
+    $("#msg").textContent = r.message || (r.ok?"applied":"failed");
+  }catch(e){ $("#msg").textContent="split request error"; }
+  $("#splitApply").disabled=false; $("#splitApply").textContent="Apply + restart avatar";
+  refreshStatus();
+});
+
+$("#presetApply").addEventListener("click", async ()=>{
+  const name = $("#presetSel").value;
+  const p = PRESETS.find(x=>x.name===name) || {};
+  if(name===PRESET){ $("#msg").textContent="Preset already active ("+name+")"; return; }
+  if(!confirm("Switch avatar to \""+(p.label||name)+"\"? This relaunches CosyVoice -> avatar -> pipeline (~2-4 min; all three briefly stop), then open "+(p.page||"the page")+".")) return;
+  $("#presetApply").disabled=true; $("#presetApply").textContent="switching (~2-4 min)...";
+  $("#msg").textContent="applying preset: voice + portrait + language, relaunching all three...";
+  try{
+    const r = await (await fetch("/preset",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({preset:name})})).json();
+    if(r.preset) PRESET=r.preset;
+    await load();
+    $("#msg").textContent = (r.message || (r.ok?"applied":"failed")) + (r.ok&&p.page?("  -> open "+p.page):"");
+  }catch(e){ $("#msg").textContent="preset request error"; }
+  $("#presetApply").disabled=false; $("#presetApply").textContent="Apply preset";
+  refreshStatus();
+});
+
+load();
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>
