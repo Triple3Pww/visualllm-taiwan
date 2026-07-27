@@ -3,19 +3,13 @@
 The avatar consumes the TTS audio stream and emits a synced video+audio stream.
 It is the dominant latency cost, so it runs locally (no cloud round-trip).
 
-Two engines, chosen by AVATAR_PROVIDER -- but only the SERVER PROCESS differs. The
-client below is the same class for both, because the proto-2 wire contract (16-byte
-frame header, `audio_pos` pairing) is engine-agnostic; both servers speak it.
+Engine: Wav2Lip (IIIT Hyderabad) in local_services/wav2lip_server/, port 8003, driven by
+the portrait in AVATAR_REF. The client below is deliberately engine-agnostic -- it speaks
+the proto-2 wire contract (16-byte frame header, `audio_pos` pairing), not anything
+Wav2Lip-specific, so the URL is what decides which engine actually renders.
 
-  musetalk (default) -- local_services/musetalk_server/, `musetalk` conda env, :8002.
-                        256px mouth region, sharp.
-  wav2lip            -- local_services/wav2lip_server/, :8003. Clean-lineage weights
-                        (IIIT Hyderabad) for a deployment that forbids China-origin
-                        models. 96px mouth ceiling and eye-rejected once on quality:
-                        an option for a constraint, NOT an upgrade.
-
-Both are driven by the portrait in AVATAR_REF. This client talks to whichever is at
-cfg.avatar_url -- so the URL and the provider must agree (:8002 vs :8003).
+Quality ceiling worth knowing before judging the output: Wav2Lip renders a 96px mouth
+region.
 """
 from __future__ import annotations
 
@@ -33,7 +27,7 @@ def _fetch_health(base_url: str) -> dict | None:
         still loading its model (`frame=256x256` at 03:01 vs `frame=256x144` at 03:03 in
         pipeline.log);
       * caching a HIT survives an avatar change -- swapping the preset changes the portrait's
-        aspect (leo 768x432 -> 256x144, nimbus 768x768 -> 256x256), so the remembered size
+        aspect (a 16:9 portrait -> 256x144, a square one -> 256x256), so the remembered size
         becomes the wrong size for the face now on screen.
 
     Neither shows up as an error. A wrong frame size does not raise; it shears the picture into
@@ -91,9 +85,9 @@ def resolve_frame_size(cfg: Config) -> tuple[int, int]:
 def build_avatar(cfg: Config):
     from loguru import logger
 
-    from local_services.musetalk_video import MuseTalkVideoService
+    from local_services.avatar_client import AvatarVideoService
 
-    # OUTPUT fps the server pushes (config.avatar_fps, MuseTalk ~20). The server
+    # OUTPUT fps the server pushes (config.avatar_fps). The server
     # frame-drops to this so a sub-realtime GPU stays realtime. INTEGER fps so the
     # server push rate == the transport's video_out_framerate EXACTLY (main.py couples
     # both to config.avatar_fps; a mismatch slowly desyncs A/V).
@@ -102,20 +96,16 @@ def build_avatar(cfg: Config):
     # every frame with this, so a wrong value hands aiortc bad dims. All three now read the
     # server's own answer through resolve_frame_size (see its docstring).
     w, h = resolve_frame_size(cfg)
-    _warn_if_server_down(cfg.avatar_url, cfg.avatar_provider)
-
-    # Label only -- the client class is shared (see the module docstring). Logging the engine
-    # matters because a provider/URL mismatch otherwise fails as a bare connection error.
-    label = "Wav2Lip" if cfg.avatar_provider == "wav2lip" else "MuseTalk"
+    _warn_if_server_down(cfg.avatar_url)
 
     if cfg.avatar_split:
-        logger.info(f"Avatar: {label} SPLIT at {cfg.avatar_url} (fps={fps}, crop={w}x{h})")
+        logger.info(f"Avatar: Wav2Lip SPLIT at {cfg.avatar_url} (fps={fps}, crop={w}x{h})")
     else:
-        logger.info(f"Avatar: local {label} at {cfg.avatar_url} (output fps={fps}, frame={w}x{h})")
-    return MuseTalkVideoService(base_url=cfg.avatar_url, fps=int(fps), image_size=(w, h))
+        logger.info(f"Avatar: local Wav2Lip at {cfg.avatar_url} (output fps={fps}, frame={w}x{h})")
+    return AvatarVideoService(base_url=cfg.avatar_url, fps=int(fps), image_size=(w, h))
 
 
-def _warn_if_server_down(base_url: str, provider: str = "musetalk") -> None:
+def _warn_if_server_down(base_url: str) -> None:
     """Best-effort pre-flight: warn loudly if the local avatar server isn't up
     yet, so the failure mode is obvious instead of a cryptic websocket error.
 
@@ -125,16 +115,14 @@ def _warn_if_server_down(base_url: str, provider: str = "musetalk") -> None:
     so a plain blocking check no longer stalls the connect.)"""
     from loguru import logger
 
-    # Name the server the user actually needs to start -- pointing them at MuseTalk's command
-    # while AVATAR_PROVIDER=wav2lip would send them to debug the wrong process.
+    # Name the exact command the user needs, including the non-obvious part: the checkpoint is
+    # a separate download, so "server not reachable" is often really "weights not fetched".
     start_hint = (
         "  python -m local_services.wav2lip_server.app   (needs a checkpoint -- see "
         "local_services/wav2lip_server/SETUP.md)"
-        if provider == "wav2lip"
-        else "  conda run -n musetalk python -m local_services.musetalk_server.app"
     )
 
-    health = _fetch_health(base_url)   # shared cached GET -- see _fetch_health
+    health = _fetch_health(base_url)   # uncached GET -- see _fetch_health
     if health is None:
         logger.warning(
             f"Avatar server not reachable at {base_url}. Start it first:\n{start_hint}"

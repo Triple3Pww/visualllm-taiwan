@@ -2,26 +2,15 @@
 
 WHY THIS EXISTS
 ---------------
-P60 fixed the pipeline side: pipeline/config.py derives AVATAR_URL from AVATAR_PROVIDER, so the
-client can no longer log one engine while another renders. But the layer that STARTS the servers
-was never touched, and it hardcoded the answer in two independent places:
+Three layers need to know which engine serves which port: scripts/run.ps1, scripts/launch.ps1,
+and the config panel. When each held its own copy of that answer they drifted, and the drift was
+invisible: a launcher started one engine while .env selected another, so the pipeline connected
+to whatever happened to be listening and rendered on the wrong engine without any error. The same
+class of bug gave one avatar server a default of 14 render-lead frames and the other 6, for a
+whole release, with nothing to catch it.
 
-  * scripts/run.ps1 printed "Avatar engine: musetalk" and started MuseTalk unconditionally. No
-    .ps1 in this repo mentioned :8003 or wav2lip at all.
-  * scripts/launch.ps1 skipped CosyVoice when TTS_PROVIDER != cosyvoice -- and then started no
-    TTS whatsoever, because there was no other branch.
-  * config_panel/server.py hardcoded :8002 + the musetalk conda python, so its Avatar-output card
-    restarted MuseTalk while wav2lip served the call, and a preset switch wrote a CosyVoice prompt
-    file that XTTS never reads -- and still returned ok: True.
-
-With the clean-lineage stack selected (TTS_PROVIDER=xtts, AVATAR_PROVIDER=wav2lip) that meant
-Run VisualLLm.exe produced a silent bot AND no avatar, while both engines happened to be up from
-hand-started servers -- so nothing looked broken and MuseTalk sat holding ~3.3GB of VRAM unused.
-
-The obvious fix -- a provider table in PowerShell and another in Python -- re-creates the exact
-divergence this repo just paid for: AVATAR_LEAD_FRAMES defaulted to 14 in one avatar server and 6
-in the other for a whole release, and nothing caught it (scripts/_config_snapshot.py compares env
-knobs, not launch commands). So there is ONE table, here, and PowerShell reads it too:
+A provider table in PowerShell and another in Python re-creates exactly that. So there is ONE
+table, here, and PowerShell reads it too:
 
     python -m local_services.service_registry --json
 
@@ -29,7 +18,7 @@ FAIL LOUDLY, NEVER FALL BACK
 ----------------------------
 resolve() never substitutes a different engine when the selected one cannot run. It returns the
 selected service plus a `problems` list naming the exact missing interpreter / env var / file.
-That is the P60 acceptance criterion: a control surface that cannot fail visibly will mislead.
+A control surface that cannot fail visibly will mislead.
 
 Stdlib only, ASCII source: this is imported by the config panel (system python) and executed as a
 subprocess by two PowerShell 5.1 scripts.
@@ -45,20 +34,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ENV_FILE = REPO / ".env"
 
-# Interpreters. Each engine was installed into its own env for a real reason, so none of these
-# can be collapsed into "python": musetalk needs its conda env (torch+onnxruntime+TRT), xtts needs
-# its own venv (coqui-tts pins transformers<5 while the pipeline runs 5.8.1, and a %TEMP% venv was
-# already cleaned by Windows once -- P59), and wav2lip deliberately runs in the pipeline's system
-# python (see wav2lip_server/SETUP.md step 4).
-MUSETALK_PY = Path(r"E:\miniconda3\envs\musetalk\python.exe")
+# Interpreters. XTTS cannot be collapsed into "python": coqui-tts pins transformers<5 while the
+# pipeline runs 5.8.1, so it needs its own venv (and NOT one under %TEMP%, which Windows has
+# already cleaned out once). Wav2Lip deliberately runs in the pipeline's system python -- see
+# wav2lip_server/SETUP.md step 4.
 XTTS_PY = Path(r"E:\Claude\_envs\xtts\Scripts\python.exe")
 SYSTEM_PY = "python"
 
-_COSY_SCRIPT_WSL = "/mnt/e/Claude/VisualLLm/tts/cosyvoice-server/run_vllm_server.sh"
-_WSL_DISTRO = "Ubuntu"
-
-# The ports a Windows-side launcher owns and may reclaim. CosyVoice's :8001 is deliberately NOT
-# here: it lives inside WSL, so a Windows netstat kill would hit the relay, not the server.
+# The ports a Windows-side launcher owns and may reclaim.
 PIPELINE_PORT = 7860
 CONFIG_PANEL_PORT = 7870
 
@@ -74,16 +57,6 @@ def _service(**kw) -> dict:
 # ------------------------------------------------------------------ the table
 def _tts_services() -> dict:
     return {
-        "cosyvoice": _service(
-            stage="tts", name="cosyvoice", label="CosyVoice (vLLM, in WSL)",
-            kind="wsl_script", port=8001,
-            # Health is NOT 127.0.0.1:8001 -- the server runs in WSL and is reached over the WSL
-            # NAT IP in COSYVOICE_URL (localhost's relay buffers the audio stream ~2s). launch.ps1
-            # heals a stale IP before this is used.
-            health_from_env="COSYVOICE_URL",
-            wsl_distro=_WSL_DISTRO, wsl_script=_COSY_SCRIPT_WSL,
-            requires_env=["COSYVOICE_URL"],
-        ),
         "xtts": _service(
             stage="tts", name="xtts", label="XTTS-v2 (clean-lineage)",
             kind="win_python", port=8004,
@@ -106,15 +79,6 @@ def _tts_services() -> dict:
 def _avatar_services(env_get) -> dict:
     checkpoint = env_get("WAV2LIP_CHECKPOINT", "wav2lip_gan.pth")
     return {
-        "musetalk": _service(
-            stage="avatar", name="musetalk", label="MuseTalk (256px mouth)",
-            kind="win_python", port=8002,
-            health="http://127.0.0.1:8002/health",
-            python=str(MUSETALK_PY),
-            argv=["-u", "-m", "local_services.musetalk_server.app"],
-            cwd=str(REPO),
-            requires_files=[env_get("AVATAR_REF", "assets/avatar_leo.png")],
-        ),
         "wav2lip": _service(
             stage="avatar", name="wav2lip", label="Wav2Lip (96px mouth, clean-lineage)",
             kind="win_python", port=8003,
@@ -126,16 +90,16 @@ def _avatar_services(env_get) -> dict:
             # comes from a bbox JSON baked once by prep/detect_face.py. Missing it is a hard stop,
             # not a degraded mode.
             requires_files=[
-                env_get("AVATAR_REF", "assets/avatar_leo.png"),
-                env_get("AVATAR_BBOX_JSON", "assets/avatar_leo.bbox.json"),
+                env_get("AVATAR_REF", "assets/avatar_studio_match.png"),
+                env_get("AVATAR_BBOX_JSON", "assets/avatar_studio_match.bbox.json"),
                 "local_services/wav2lip_server/checkpoints/" + checkpoint,
             ],
         ),
     }
 
 
-DEFAULT_TTS = "cosyvoice"
-DEFAULT_AVATAR = "musetalk"
+DEFAULT_TTS = "xtts"
+DEFAULT_AVATAR = "wav2lip"
 
 
 # ------------------------------------------------------------------ env

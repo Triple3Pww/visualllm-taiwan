@@ -9,8 +9,8 @@ For each stage it reports one of:
   KEYS  imports resolve; construction needs keys/config (expected, fine)
   DEPR  constructs, but on a deprecated Pipecat API — soft drift; fix soon
   DRIFT import failed — a Pipecat path moved or an extra isn't installed (FIX)
-  SKIP  optional local dep not installed yet (the avatar's torch/onnx stack,
-        which only lives in the `musetalk` conda env)
+  SKIP  optional local dep not installed yet (the avatar server's torch/onnx
+        stack, which the pipeline env does not need)
 
 Exit code is non-zero if any DRIFT is found, so it doubles as a CI gate. DEPR is
 non-fatal (it's the early-warning net for the *next* hard drift), so it does not
@@ -29,7 +29,7 @@ from pathlib import Path
 # we can't fix and don't want crying wolf on every run.
 ROOT = Path(__file__).resolve().parent.parent
 
-# Local avatar deps that are expected to be absent outside the `musetalk` env. An
+# Local avatar deps that are expected to be absent from the pipeline env. An
 # import error mentioning one of these is a SKIP, not a Pipecat-drift failure.
 OPTIONAL_DEPS = {"websockets", "torch", "numpy", "cv2", "onnxruntime", "mediapipe", "filetype"}
 
@@ -90,14 +90,14 @@ def main() -> int:
 
     print("\n== Stages (single stack) ==")
     print(_check(f"stt  ({config.stt_provider})", lambda: build_stt(config)))
-    # Cover the offline-STT import path even when Deepgram is the active provider, so a
-    # Pipecat path move (STTService, VAD frames, utils.time) is caught on the default stack.
-    print(_check("stt  (sherpa wrapper import)",
-                 lambda: __import__("local_services.sherpa_stt", fromlist=["SherpaStreamingSTTService"])))
-    # Name the ACTIVE provider in every stage label, like the stt/tts rows already do. "avatar
-    # (musetalk)" and "llm (OpenRouter)" were hardcoded, so preflight reported musetalk while
-    # wav2lip was the selected engine -- a check whose own label is wrong teaches you the wrong
-    # thing about a run that passed.
+    # Cover the local-STT import path even when Deepgram is the active provider, so a Pipecat
+    # path move (STTService, VAD frames, utils.time) is caught whichever provider is selected.
+    print(_check("stt  (faster-whisper wrapper import)",
+                 lambda: __import__("local_services.faster_whisper_stt",
+                                    fromlist=["FasterWhisperSTTService"])))
+    # Name the ACTIVE provider in every stage label, like the stt/tts rows already do. These
+    # were once hardcoded, so preflight reported one engine while another was selected -- a
+    # check whose own label is wrong teaches you the wrong thing about a run that passed.
     print(_check(f"llm  ({config.llm_provider})", lambda: build_llm(config)))
     print(_check(f"tts  ({config.tts_provider})", lambda: build_tts(config)))
     print(_check(f"avatar ({config.avatar_provider})", lambda: build_avatar(config)))

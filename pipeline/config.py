@@ -1,8 +1,8 @@
 """Central configuration: keys, model/voice ids, and the language switch.
 
-One pure stack — Deepgram STT -> OpenRouter LLM -> CosyVoice TTS -> MuseTalk avatar.
+One stack: faster-whisper STT -> OpenRouter LLM -> XTTS-v2 TTS -> Wav2Lip avatar.
 Everything is read from .env so keys stay out of git. Behavioral knobs:
-LANGUAGE (en/zh/th), TTFO_TARGET_SECONDS, TTS_PROVIDER, and the MUSETALK_* avatar knobs.
+LANGUAGE (en/zh), TTFO_TARGET_SECONDS, the *_PROVIDER switches, and the AVATAR_* knobs.
 """
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ load_dotenv()
 
 
 def _get(name: str, default: str | None = None) -> str | None:
-    # avatar_env, not os.getenv: an AVATAR_* key also accepts its deprecated MUSETALK_* spelling
-    # (and warns). Behaves exactly like os.getenv for every other key, so _get_float/_get_int
-    # inherit the fallback for free and no call site has to know about it.
+    # avatar_env rather than os.getenv so the pipeline and the avatar server read every AVATAR_*
+    # knob through one function. Behaves exactly like os.getenv, so _get_float/_get_int inherit
+    # it for free and no call site has to know about it.
     val = avatar_env(name, default)
     return val.strip() if isinstance(val, str) else val
 
@@ -48,9 +48,9 @@ def _get_int(name: str, default: str) -> int:
     """Parse an integer env var, falling back to `default` on blank/garbage.
 
     Mirrors _get_float above: these knobs (OPENROUTER_MAX_TOKENS,
-    COSYVOICE_SAMPLE_RATE, JAITTS_SAMPLE_RATE, AVATAR_SIZE/SPLIT_SIZE) are
-    written by free-text config-panel fields, so a typo used to crash the
-    pipeline at import with a bare ValueError instead of a clear warning.
+    XTTS_SAMPLE_RATE, AVATAR_SIZE/SPLIT_SIZE) are written by free-text
+    config-panel fields, so a typo used to crash the pipeline at import with
+    a bare ValueError instead of a clear warning.
     """
     raw = _get(name)
     if raw:
@@ -66,23 +66,23 @@ def _get_int(name: str, default: str) -> int:
     return int(default)
 
 
-# Each avatar engine serves its own port, and the pipeline-side client is identical for both --
-# so the URL is the ONLY thing that decides which engine actually renders. Keep this mapping the
+# Each avatar engine serves its own port, and the pipeline-side client is engine-agnostic -- so
+# the URL is the ONLY thing that decides which engine actually renders. Keep this mapping the
 # single source of truth for that.
-_AVATAR_PORTS = {"musetalk": 8002, "wav2lip": 8003}
+_AVATAR_PORTS = {"wav2lip": 8003}
 
 
 def _resolve_avatar_url() -> str:
     """AVATAR_URL, defaulted from AVATAR_PROVIDER so the two can never silently disagree.
 
-    Without this, switching AVATAR_PROVIDER to wav2lip while a stale AVATAR_URL still pointed at
-    :8002 logged "Avatar: Wav2Lip at ...:8002" and then rendered every frame on MuseTalk -- the
-    label changed, the engine did not. An explicit AVATAR_URL still wins (you may be running a
-    server on another host/port), but a port that contradicts the provider is warned about
-    loudly, because the failure is otherwise invisible: the avatar just works, as the wrong engine.
+    Without this, a stale AVATAR_URL left pointing at another engine's port makes the log name
+    one engine while a different one renders every frame -- the label changes, the engine does
+    not. An explicit AVATAR_URL still wins (you may be running a server on another host/port),
+    but a port that contradicts the provider is warned about loudly, because the failure is
+    otherwise invisible: the avatar just works, as the wrong engine.
     """
-    provider = (_get("AVATAR_PROVIDER", "musetalk") or "musetalk").lower()
-    port = _AVATAR_PORTS.get(provider, 8002)
+    provider = (_get("AVATAR_PROVIDER", "wav2lip") or "wav2lip").lower()
+    port = _AVATAR_PORTS.get(provider, 8003)
     raw = _get("AVATAR_URL", "")
     if not raw:
         return f"http://127.0.0.1:{port}"
@@ -146,48 +146,16 @@ class Config:
     # --- STT (Deepgram) ---
     deepgram_api_key: str | None = _get("DEEPGRAM_API_KEY")
 
-    # --- STT provider switch (deliberate fallback switch, like TTS_PROVIDER) ---
-    # deepgram = cloud streaming (default, interim partials);
-    # sherpa   = local OFFLINE STREAMING (sherpa-onnx zipformer bilingual zh-en, CPU/~0 VRAM,
-    #            drives turn-taking from its own ASR endpoint detector -- robust to a quiet mic).
-    stt_provider: str = (_get("STT_PROVIDER", "deepgram") or "deepgram").lower()
-    # sherpa: local streaming model dir + whether to convert zh output to Traditional (zh-TW).
-    sherpa_model_dir: str = _get(
-        "SHERPA_MODEL_DIR",
-        "models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
-    ) or "models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
-    sherpa_traditional: bool = (_get("SHERPA_TRADITIONAL", "1") or "1").lower() in ("1", "true", "yes", "on")
-    # How long a pause (seconds) ends your turn and FIRES the query to the LLM. Lower = snappier
-    # (fires sooner after you stop), but too low can cut you off mid-sentence. Default 0.5.
-    sherpa_endpoint_silence: float = _get_float("SHERPA_ENDPOINT_SILENCE", "0.5")
-    # sensevoice: offline SenseVoice-Small (segmented via VAD + Smart Turn, GPU) -- a big
-    # accuracy + noise-robustness upgrade over the 2023 zipformer. See sensevoice_stt.py.
-    sensevoice_model_dir: str = _get(
-        "SENSEVOICE_MODEL_DIR",
-        "models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
-    ) or "models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
-    # cuda = run the ~0.5GB model on the GPU headroom (RTF ~0.016); cpu = 0 GPU (also real-time).
-    sensevoice_provider: str = (_get("SENSEVOICE_PROVIDER", "cuda") or "cuda").lower()
-    sensevoice_traditional: bool = (_get("SENSEVOICE_TRADITIONAL", "1") or "1").lower() in ("1", "true", "yes", "on")
-    # Endpoint trailing-silence (s) for SenseVoice's self-segmentation.
-    #
-    # 0.5 is what actually runs: `.env`, `.env.example`, the config panel's help text and
-    # CLAUDE.md all say 0.5. This default alone said 0.8 -- and argued for it in a comment
-    # ("SenseVoice is accurate on WHOLE utterances but garbles short fragments; a short value
-    # chops sentences at micro-pauses; 0.8 merges mid-sentence pauses into one segment"). A
-    # default that contradicts every other statement of the same knob is the F9 finding: it can
-    # only bite a run with no `.env`, and it would bite it invisibly, as "the STT keeps cutting
-    # me off" -- so it is aligned to 0.5 here.
-    #
-    # NOT settled, deliberately: 0.5-vs-0.8 is a perceptual call ("does it cut me off
-    # mid-sentence?") and nobody has ear-tested it. The argument above is preserved because it
-    # may well be right; higher = fewer mid-sentence splits but a less snappy turn. If you test
-    # it, change ALL of the places listed above together, not just this one.
-    sensevoice_endpoint_silence: float = _get_float("SENSEVOICE_ENDPOINT_SILENCE", "0.5")
+    # --- STT provider switch (a deliberate fallback switch, like TTS_PROVIDER) ---
+    # faster_whisper = local, offline, CPU (default);
+    # deepgram       = cloud streaming (interim partials), for a deployment with network budget.
+    stt_provider: str = (_get("STT_PROVIDER", "faster_whisper") or "faster_whisper").lower()
 
-    # --- STT: faster-whisper (clean-lineage path) ---
-    # CTranslate2 Whisper, self-segmenting on a Silero VAD. It needs its OWN endpoint detector
-    # because sensevoice borrows the (banned-lineage) zipformer for that job.
+    # --- STT: faster-whisper ---
+    # CTranslate2 Whisper, self-segmenting on its own Silero VAD. It carries that endpoint
+    # detector because this pipeline's transport never pushes VAD user-start/stop frames to the
+    # STT (turn-taking runs through Smart Turn downstream), so a plain segmented service would
+    # receive audio and never fire.
     # device/compute: "cpu"+"int8" is the deploy default -- STT is only ~20-40ms live, so a GPU
     # offload buys nothing and costs VRAM the avatar wants.
     faster_whisper_model: str = _get("FASTER_WHISPER_MODEL", "small") or "small"
@@ -212,42 +180,16 @@ class Config:
     # 0/empty = unset (no cap), which is what the old behaviour actually was.
     openrouter_max_tokens: int = _get_int("OPENROUTER_MAX_TOKENS", "0")
 
-    # --- LLM provider switch (deliberate fallback switch, like TTS_PROVIDER) ---
-    # weather_chain = a dedicated Chinese weather bot backed by the NCU LangServe
-    # endpoint; openrouter = the general-chat fallback. One flip reverts.
+    # --- LLM provider ---
+    # openrouter = any OpenAI-compatible endpoint. OPENROUTER_BASE_URL decides whether that is
+    # OpenRouter's cloud or a local Ollama (http://localhost:11434/v1).
     llm_provider: str = (_get("LLM_PROVIDER", "openrouter") or "openrouter").lower()
-    weather_chain_url: str = _get(
-        "WEATHER_CHAIN_URL", "http://140.115.54.87:8000/chain/resWeatherChain"
-    )  # base; the service appends /stream
-    # qwen2.5:7b = the lightest WORKING NCU model and the best latency (TTFB ~1.22s vs
-    # gemma3:27b ~3.85s, both verified against the real chain).
-    weather_chain_model: str = _get("WEATHER_CHAIN_MODEL", "qwen2.5:7b") or "qwen2.5:7b"
-    # NCU serves the chain over IP-based HTTPS with a self-signed cert -> verify off.
-    # Set WEATHER_CHAIN_VERIFY_TLS=1 for a properly-certed host (or the local mock).
-    weather_chain_verify_tls: bool = (_get("WEATHER_CHAIN_VERIFY_TLS", "0") or "0") not in ("0", "false", "False", "")
 
-    # --- TTS ---
-    # cosyvoice (default) = the local CosyVoice streaming server, now IN THIS REPO at
-    # tts/cosyvoice-server/ (run on vLLM in WSL). Female zero-shot voice, no per-token cloud cost.
-    # jaitts = the local Thai server (CosyVoice cannot speak Thai).
-    # (Removed 2026-07-14: the moss / elevenlabs / deepgram branches. Never selected, and an
-    #  untried fallback is not a safety net -- it is code that rots. They are in git history.)
-    tts_provider: str = (_get("TTS_PROVIDER", "cosyvoice") or "cosyvoice").lower()
-    # CosyVoice local streaming server (local_services/cosyvoice_tts.py client ->
-    # the in-repo server at tts/cosyvoice-server/). Native 24 kHz (Pipecat resamples down).
-    cosyvoice_url: str = _get("COSYVOICE_URL", "http://localhost:8001")
-    # (no cosyvoice_voice: the server ignores the per-request `voice` field -- it has ONE registered
-    #  reference voice set by COSYVOICE_PROMPT_WAV/TEXT, swapped via the config panel's avatar presets.)
-    cosyvoice_sample_rate: int = _get_int("COSYVOICE_SAMPLE_RATE", "24000")
-    # JaiTTS-F5TTS local Thai server (local_services/jaitts_server/app.py, runs in the
-    # shared F5 venv E:/f5-spike/.venv-f5). THE Thai voice path -- CosyVoice cannot speak
-    # Thai. Same /tts/stream raw-PCM contract, so TTS_PROVIDER=jaitts reuses the CosyVoice
-    # client pointed at JAITTS_URL. Voice = a fixed reference clip (JAITTS_REF); 24 kHz.
-    jaitts_url: str = _get("JAITTS_URL", "http://localhost:8004")
-    jaitts_sample_rate: int = _get_int("JAITTS_SAMPLE_RATE", "24000")
-
-    # --- TTS: XTTS-v2 (clean-lineage path) ---
-    # Shares :8004 with JaiTTS because they are alternatives, never both: TTS_PROVIDER picks one.
+    # --- TTS: XTTS-v2 (local streaming server at tts/xtts-server, :8004) ---
+    # One engine here, but the switch stays: a typo'd TTS_PROVIDER must RAISE in the factory
+    # rather than silently pick whatever is left (it once fell through to a cloud voice, and
+    # a bill).
+    tts_provider: str = (_get("TTS_PROVIDER", "xtts") or "xtts").lower()
     # 127.0.0.1, NOT localhost, and normalized the same way avatar_url is (P57): the server binds
     # 0.0.0.0 = IPv4 ONLY, while Windows resolves localhost to ::1 FIRST. Measured here 2026-07-27:
     # urllib to localhost:8004 = 2.06s, to 127.0.0.1:8004 = 0.00s -- and under aiohttp it does not
@@ -256,38 +198,29 @@ class Config:
         "//localhost:", "//127.0.0.1:")
     xtts_sample_rate: int = _get_int("XTTS_SAMPLE_RATE", "24000")
 
-    # --- Avatar (local MuseTalk talking-head server on port 8002) ---
-    # Force IPv4: the :8002 server binds 0.0.0.0 (IPv4 only), and on Windows a `localhost`
+    # --- Avatar (local Wav2Lip talking-head server on port 8003) ---
+    # Force IPv4: the :8003 server binds 0.0.0.0 (IPv4 only), and on Windows a `localhost`
     # connect tries IPv6 ::1 FIRST and wastes ~2s failing over to IPv4 on every request. That
-    # hit BOTH the build_avatar /health check AND the websockets.connect at connect time --
-    # a flat ~2s+2s of Connect latency (measured 2026-07-18: urllib localhost 2031ms vs
-    # 127.0.0.1 0ms). The DEFAULT is already 127.0.0.1; the .replace() then normalizes a
-    # user-supplied localhost too, so neither route can reintroduce the ::1 stall. (P57)
-    # The URL is DERIVED from avatar_provider unless explicitly set, so picking an engine cannot
-    # leave you pointed at the other one's port. That used to be possible and was actively
-    # misleading: with AVATAR_PROVIDER=wav2lip and a leftover AVATAR_URL of :8002 the log said
-    # "Avatar: Wav2Lip at ...:8002" while MuseTalk did every frame. A wrong engine must fail, not
-    # silently render on the other one. An explicit AVATAR_URL still wins (see _resolve_avatar_url,
-    # which warns when it disagrees with the provider's port).
+    # hits BOTH the build_avatar /health check AND the websockets.connect at connect time --
+    # a flat ~2s+2s of Connect latency (measured: urllib localhost 2031ms vs 127.0.0.1 0ms).
+    # The DEFAULT is already 127.0.0.1; the .replace() then normalizes a user-supplied
+    # localhost too, so neither route can reintroduce the ::1 stall. (P57)
+    # The URL is DERIVED from avatar_provider unless explicitly set, so selecting an engine
+    # cannot leave you pointed at a different one's port -- a wrong engine must fail, not
+    # silently render. An explicit AVATAR_URL still wins (see _resolve_avatar_url, which warns
+    # when it disagrees with the provider's port).
     avatar_url: str = _resolve_avatar_url()
 
-    # Which lip-sync ENGINE serves avatar_url. The pipeline-side client is identical for both
-    # (the proto-2 wire contract is engine-agnostic) -- only the server process differs, so this
-    # selects which one you are expected to have started, and on which port.
-    #   musetalk (default) = 256px mouth region, sharp. Serves :8002.
-    #   wav2lip            = clean-lineage (IIIT Hyderabad, no China-origin weights) for a
-    #                        deployment that requires it. 96px mouth ceiling, and the live eye
-    #                        rejected it once on quality -- it is an option, not an upgrade.
-    #                        Serves :8003, needs its own checkpoint (wav2lip_server/SETUP.md).
-    avatar_provider: str = (_get("AVATAR_PROVIDER", "musetalk") or "musetalk").lower()
+    # Which lip-sync ENGINE serves avatar_url. The pipeline-side client is engine-agnostic (the
+    # proto-2 wire contract is), so this selects which server process you are expected to have
+    # started, and on which port.
+    #   wav2lip = IIIT Hyderabad weights, no China-origin lineage. 96px mouth ceiling.
+    #             Serves :8003, needs its own checkpoint (wav2lip_server/SETUP.md).
+    avatar_provider: str = (_get("AVATAR_PROVIDER", "wav2lip") or "wav2lip").lower()
 
     @property
     def is_mandarin(self) -> bool:
         return self.language.lower().startswith("zh")
-
-    @property
-    def is_thai(self) -> bool:
-        return self.language.lower().startswith("th")
 
     @property
     def avatar_size(self) -> int:
@@ -329,17 +262,10 @@ class Config:
 
     @property
     def system_prompt(self) -> str:
-        if self.is_thai:
-            return (
-                "คุณเป็นผู้ช่วยด้วยเสียงที่เป็นมิตรและกระชับ "
-                "ตอบเป็นภาษาไทยแบบภาษาพูดที่เป็นธรรมชาติ ประโยคสั้นๆ "
-                "ตอบสั้นๆ ไม่เกิน 2-3 ประโยคเสมอ ถ้าเรื่องยาวให้ตอบสั้นๆ ก่อนแล้วถามว่าอยากฟังต่อไหม "
-                "ห้ามใช้อิโมจิ บุลเล็ต หรือสัญลักษณ์จัดรูปแบบใดๆ เพราะข้อความจะถูกอ่านออกเสียง"
-            )
         if self.is_mandarin:
-            # First-sentence-short is a zh TTFO lever (KEPT): CosyVoice prefills the whole first
-            # sentence before emitting any audio, so a short opener cuts the TTS first-chunk TTFB.
-            # It caps only the OPENER, not the total length -- so a long, detailed answer can still
+            # First-sentence-short is a zh TTFO lever (KEPT): the TTS prefills a whole sentence
+            # before emitting any audio, so a short opener cuts the first-chunk TTFB. It caps
+            # only the OPENER, not the total length -- so a long, detailed answer can still
             # start fast. The 2-3-sentence brevity cap was removed so zh speaks fuller/longer.
             return (
                 "你是一個友善、健談的語音助理。"

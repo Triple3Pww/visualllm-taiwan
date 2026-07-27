@@ -6,7 +6,7 @@ neutral frame while the audio is already talking), this keeps ONLY the real rend
 frames the server brackets with `video_start` / `video_end`. Those map 1:1 to the audio,
 so muxing the audio from t=0 is in sync.
 
-Run in the musetalk env after the server is up:
+Run after the avatar server is up:
   python scripts/_capture_synced.py output/demo_cosy.wav
 """
 import asyncio, json, subprocess, sys, wave

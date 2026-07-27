@@ -16,11 +16,11 @@ HISTORY = ROOT / "output" / "measure_history.jsonl"
 RING, DOT = "◯", "●"  # 'receives' ring / 'emits' dot
 
 # The latency-relevant .env knobs snapshotted per run so the history answers "did this change help?".
-# AVATAR_* are the engine-neutral avatar knobs (renamed from MUSETALK_*, which now marks the
-# MuseTalk-only ones like TRT). History rows written before the rename carry the old key names.
-ENV_KNOBS = ["LANGUAGE", "COSYVOICE_MODEL", "OPENROUTER_PROVIDER_ONLY", "OPENROUTER_MODEL",
-             "AVATAR_LEAD_FRAMES", "AVATAR_FPS", "AVATAR_TRT", "COSYVOICE_FIRST_PIECE",
-             "COSYVOICE_FIRST_PIECE_ZH", "FILLER_WORDS", "VAD_STOP_SECS", "CLIENT_JITTER_BUFFER_MS"]
+# AVATAR_* are the engine-neutral avatar knobs -- they describe the avatar STAGE, so they apply
+# whichever server implements them.
+ENV_KNOBS = ["LANGUAGE", "OPENROUTER_PROVIDER_ONLY", "OPENROUTER_MODEL",
+             "AVATAR_LEAD_FRAMES", "AVATAR_FPS", "AVATAR_BATCH",
+             "FILLER_WORDS", "VAD_STOP_SECS", "CLIENT_JITTER_BUFFER_MS"]
 
 
 # --------------------------------------------------------- timeline events
@@ -37,15 +37,15 @@ def build_events(turn):
     ev.append(dict(stage="capture", t=us, end=0, kind="span", label="User speaking",
                    why="Browser mic -> WebRTC -> Silero VAD listens for the end of the utterance.",
                    src="log user-turn-started"))
-    ev.append(dict(stage="stt", t=us, end=0, kind="span", label="STT receives mic (Deepgram/Sherpa/SenseVoice)",
-                   why="STT's input is the live mic the whole time the user talks. Deepgram/Sherpa stream partials; "
-                       "SenseVoice self-segments (a zipformer endpoint detector) and transcribes the whole buffered "
+    ev.append(dict(stage="stt", t=us, end=0, kind="span", label="STT receives mic",
+                   why="STT's input is the live mic the whole time the user talks. Deepgram streams partials; "
+                       "faster-whisper self-segments on a Silero VAD and transcribes the whole buffered "
                        "utterance at end-of-speech -- so its transcript is already in hand when the endpoint fires.",
                    src="log STT stream"))
     ev.append(dict(stage="capture", t=0, kind="turn", label="User STOPPED speaking - t0",
                    why="The STT endpoint (self-seg) or Silero VAD, plus the turn-analyzer, agree the turn ended. "
-                       "This instant starts the <3s TTFO stopwatch. For SenseVoice the pre-t0 cost is dominated by "
-                       "SENSEVOICE_ENDPOINT_SILENCE (trailing-silence before the endpoint fires).",
+                       "This instant starts the <3s TTFO stopwatch. On the self-segmenting STT the pre-t0 cost is "
+                       "dominated by FASTER_WHISPER_ENDPOINT_SILENCE (trailing silence before the endpoint fires).",
                    src="log user-turn-stopped"))
     ev.append(dict(stage="stt", t=0, kind="emit", label="STT emits final transcript",
                    why=(f"\"{turn['question']}\" " if turn.get("question") else "") + "pushed into the LLM context aggregator.",
@@ -69,17 +69,17 @@ def build_events(turn):
         ev.append(dict(stage="tts", t=st, kind="recv", **{"from": "LLM"},
                        label=f"{RING} TTS receives sentence {i+1}",
                        why=(f"\"{text}\" " if i == 0 else "") +
-                           ("Starts as the previous sentence finished - CosyVoice synthesizes one sentence at a time (serial)."
+                           ("Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial)."
                             if i > 0 else "First complete sentence flushed early so TTS can start before the full answer exists."),
                        src="log run_tts"))
-        ev.append(dict(stage="tts", t=st, end=done, kind="span", label=f"CosyVoice synthesizing sentence {i+1}",
+        ev.append(dict(stage="tts", t=st, end=done, kind="span", label=f"TTS synthesizing sentence {i+1}",
                        why=(f"First audio at TTFB {fb[1]:.3f}s; " if fb else "") + (f"done at +{done:.2f}s. ") +
                            ("This first chunk is the single biggest piece of TTFO." if i == 0
                             else "Synthesized while earlier audio is already playing, so it doesn't affect TTFO."),
                        src="log run_tts->TTFB"))
         if fb:
             ev.append(dict(stage="tts", t=fb[0], kind="emit", label=f"TTS emits sentence-{i+1} first chunk",
-                           why=f"CosyVoice TTFB {fb[1]:.3f}s after receiving the sentence." +
+                           why=f"TTS TTFB {fb[1]:.3f}s after receiving the sentence." +
                                (" This is what starts the bot speaking." if i == 0 else ""),
                            src=f"log TTS TTFB {fb[1]:.3f}s"))
 
@@ -87,12 +87,12 @@ def build_events(turn):
     ev.append(dict(stage="avatar", t=0, end=bs, kind="span", label="Idle / neutral frames", subtle=True,
                    why="A calm neutral face between turns (real-time fps) so the picture is never frozen while TTS works.",
                    src="probe: video pre-speech"))
-    ev.append(dict(stage="avatar", t=first_tts_fb, kind="recv", **{"from": "CosyVoice"},
-                   label=f"{RING} MuseTalk receives the voice",
-                   why="The avatar forwards the first PCM chunk to the :8002 render server the instant TTS emits it (real-time-paced).",
+    ev.append(dict(stage="avatar", t=first_tts_fb, kind="recv", **{"from": "TTS"},
+                   label=f"{RING} Avatar receives the voice",
+                   why="The avatar forwards the first PCM chunk to the render server the instant TTS emits it (real-time-paced).",
                    src="~ TTS first chunk"))
     if turn.get("render") is not None:
-        ev.append(dict(stage="avatar", t=turn["render"], kind="emit", label="MuseTalk first rendered frame",
+        ev.append(dict(stage="avatar", t=turn["render"], kind="emit", label="Avatar first rendered frame",
                        why="First real lip-synced frame back from the render server. The intra-avatar render "
                            "latency (first voice chunk -> this frame) is the [render] log line.",
                        src="log [render] first-frame"))
@@ -101,7 +101,7 @@ def build_events(turn):
                        "until AVATAR_LEAD_FRAMES lip frames are rendered, then released in step with them -- so this "
                        f"instant is the synced A/V start. TTFO measures it: {turn['ttfo_s']}s vs the 3s target.",
                    src="log [TTFO] (audio-path event)"))
-    ev.append(dict(stage="avatar", t=bs, end=bstop, kind="span", label="MuseTalk lip-sync render",
+    ev.append(dict(stage="avatar", t=bs, end=bstop, kind="span", label="Avatar lip-sync render",
                    why="Mouth-region frames, steady/video-master sync (default): the voice is paced to the REAL "
                        "rendered frames, so a render stall pauses the voice instead of drifting.",
                    src="log render window"))
@@ -121,9 +121,9 @@ def build_handoffs(turn):
         dict(**{"from": "llm"}, to="tts", t=s1, what="sentence 1 (text)",
              note="First complete sentence flushed early, so speech can begin before the full answer exists."),
         dict(**{"from": "tts"}, to="avatar", t=first_tts_fb, what="first voice chunk (16kHz PCM)", star=True,
-             note="CosyVoice -> MuseTalk: the avatar forwards the chunk to the :8002 render server the instant TTS emits it."),
+             note="TTS -> avatar: the avatar forwards the chunk to the render server the instant TTS emits it."),
         dict(**{"from": "avatar"}, to="deliver", t=turn["bot_started"], what="voice starts (synced A/V start)",
-             note="MuseTalk -> browser: under steady the voice is held for the lead cushion, then released paced to "
+             note="Avatar -> browser: under steady the voice is held for the lead cushion, then released paced to "
                   "the real rendered frames. This synced start is TTFO."),
     ]
 

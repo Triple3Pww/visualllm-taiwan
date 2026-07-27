@@ -1,10 +1,8 @@
-"""XTTS-v2 streaming TTS as a Pipecat service (clean-lineage NCU path).
+"""XTTS-v2 streaming TTS as a Pipecat service.
 
-Thin HTTP client, identical wire contract to CosyVoiceTTSService (tts/xtts-server/'s /tts/stream
-endpoint streams the same raw 16-bit PCM mono, by construction -- see tts/xtts-server/app.py).
-This is intentionally near-duplicate code, not a shared base class: the two providers are a
-deliberate fallback switch (CLAUDE.md convention), not multi-provider branching, and keeping them
-as separate concrete classes means a future divergence in either wire contract doesn't ripple.
+A thin HTTP client over tts/xtts-server/'s /tts/stream endpoint, which emits raw 16-bit PCM
+mono (see tts/xtts-server/app.py). The server owns the model and the reference voice; this
+class owns only the streaming contract and the whole-sample invariant below.
 """
 from __future__ import annotations
 
@@ -60,7 +58,7 @@ class XTTSTTSService(TTSService):
                 await self.start_tts_usage_metrics(text)
                 first = True
                 chunk_bytes = int(self.sample_rate * 2 * 0.02)
-                # Same P52 whole-sample carry as CosyVoiceTTSService -- HTTP-chunk boundaries can
+                # P52 whole-sample carry -- HTTP-chunk boundaries can
                 # land mid-int16-sample regardless of which server produced the stream.
                 carry = b""
                 async for chunk in resp.content.iter_chunked(chunk_bytes):

@@ -12,7 +12,7 @@ The --diff form compares ONLY the "effective" map and exits 1 if anything moved 
 assertion. The "defaults" map is informational and is EXPECTED to change during such a refactor.
 
 ASCII-only source. Stdlib only: it deliberately does NOT import the pipeline or the avatar
-server (the latter needs the musetalk conda env + torch).
+server (the latter needs torch).
 """
 from __future__ import annotations
 
@@ -28,23 +28,22 @@ ENV = REPO / ".env"
 SOURCES = [
     "pipeline/config.py",
     "pipeline/main.py",
-    "local_services/cosyvoice_tts.py",
-    "local_services/first_piece_aggregator.py",
-    "local_services/musetalk_video.py",
-    "local_services/musetalk_server/app.py",
+    "local_services/xtts_tts.py",
+    "local_services/avatar_client.py",
     # Both avatar servers, deliberately: they share one knob set (the AVATAR_* names), so a
     # default that DISAGREES between them is a real config bug -- it silently changes behaviour
-    # when AVATAR_PROVIDER is switched. Listing both makes snapshot() mark such a knob
-    # "AMBIGUOUS:<a>|<b>" instead of letting it hide. Omitting wav2lip is exactly why
-    # AVATAR_LEAD_FRAMES sat at 6 here and 14 in musetalk for a whole release.
+    # Every avatar server, deliberately: they share one knob set (the AVATAR_* names), so a
+    # default that DISAGREES between two of them is a real config bug -- it silently changes
+    # behaviour when AVATAR_PROVIDER is switched. Listing them all makes snapshot() mark such a
+    # knob "AMBIGUOUS:<a>|<b>" instead of letting it hide. Omitting one server is exactly how
+    # AVATAR_LEAD_FRAMES once sat at 6 in one and 14 in another for a whole release.
     "local_services/wav2lip_server/app.py",
 ]
 
 # os.getenv("KEY", "default") | os.environ.get("KEY", "default") | _get/_get_int/_get_float(...)
 # re.S so a call split across lines still matches. The default group is optional (_get("KEY")).
-# avatar_env is included because the engine-neutral AVATAR_* knobs go through it (it adds the
-# deprecated MUSETALK_* fallback); it takes the same (KEY, default) shape, so it needs no
-# special handling beyond being named here.
+# avatar_env is included because the engine-neutral AVATAR_* knobs go through it; it takes the
+# same (KEY, default) shape, so it needs no special handling beyond being named here.
 CALL = re.compile(
     r"""(?:os\.getenv|os\.environ\.get|avatar_env|_get_int|_get_float|_get)\(\s*
         ["']([A-Z0-9_]+)["']\s*

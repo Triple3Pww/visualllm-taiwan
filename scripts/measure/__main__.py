@@ -86,7 +86,7 @@ def main():
                          "exceed the bot's reply length or turns overlap/interrupt each other")
     ap.add_argument("--fps", type=int, default=14)
     ap.add_argument("--offline-capture", action="store_true",
-                    help="also drive the MuseTalk server directly for a clean lip offset")
+                    help="also drive the avatar server directly for a clean lip offset")
     ap.add_argument("--offline-wav", default="output/reply_concise.wav")
     ap.add_argument("--observe", action="store_true",
                     help="don't drive turns -- parse the last N REAL turns you just spoke on "
@@ -94,7 +94,7 @@ def main():
     ap.add_argument("--compare", nargs=2, type=int, metavar=("A", "B"),
                     help="diff two run-history rows by index (e.g. -2 -1)")
     ap.add_argument("--machine", default="this box (RTX 5060 Ti, Blackwell)")
-    ap.add_argument("--stack", default="Deepgram/Sherpa/SenseVoice STT - OpenRouter LLM - CosyVoice (vLLM/WSL) TTS - MuseTalk avatar")
+    ap.add_argument("--stack", default="faster-whisper STT - OpenRouter LLM - XTTS-v2 TTS - Wav2Lip avatar")
     args = ap.parse_args()
 
     if args.compare:

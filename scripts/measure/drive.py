@@ -191,7 +191,7 @@ async def run_browser_turns(mic_wav, n_turns, lead=2.0, tail=6.0):
 
 # ----------------------------------------------------------------- optional offline lip offset
 async def offline_capture(mic_wav: str, fps: int):
-    """Drive the MuseTalk server directly -> mp4 WITH a video track -> a clean lip offset.
+    """Drive the avatar server directly -> mp4 WITH a video track -> a clean lip offset.
     Runs AFTER the probe disconnected (the server is single-client). Returns {ms, corr} or None."""
     import json
     import subprocess

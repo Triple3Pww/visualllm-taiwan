@@ -9,17 +9,11 @@ import numpy as np
 _WATERFALL_STAGES = [
     ("STT finalize -> LLM",                  "llm_recv",       "log",           "STT provider"),
     ("LLM first token",                      "llm_ttfb",       "log",           "OPENROUTER_PROVIDER_ONLY / model"),
-    # COSYVOICE_FIRST_PIECE* keeps its name because that IS the env key, and the splitter is
-    # pipeline-level (first_piece_aggregator.py runs before TTS), so it fires under every engine
-    # -- a historical prefix, like MUSETALK_* was before the 07-28 rename.
-    ("LLM -> TTS (sentence-1 flush)",        "tts_recv",       "log",           "COSYVOICE_FIRST_PIECE*"),
-    # The rest of this row's levers are NOT engine-neutral: CUDA graphs, COSYVOICE_MODEL and hop
-    # exist only on cosyvoice and do nothing under xtts. Naming them unconditionally pointed at
-    # knobs that cannot move the row on the live stack, which is how a lever label becomes the
-    # same trap as a wrong banner.
-    ("TTS synth first chunk",                "tts_ttfb",       "log",
-     "first-piece length; cosyvoice: CUDA graphs / COSYVOICE_MODEL / hop -- xtts: none (fixed cost)"),
-    ("Avatar render (first frame)",          "render",         "log",           "AVATAR_TRT / AVATAR_BATCH"),
+    # No lever here today: this stack has no early-flush clause splitter. Naming a knob that
+    # cannot move a row is how a lever label becomes a lie, so this row says so instead.
+    ("LLM -> TTS (sentence-1 flush)",        "tts_recv",       "log",           "none (no splitter)"),
+    ("TTS synth first chunk",                "tts_ttfb",       "log",           "sentence length (fixed cost)"),
+    ("Avatar render (first frame)",          "render",         "log",           "AVATAR_BATCH"),
     ("TTS -> bot-start (steady lead-hold)",  "bot_started",    "log",           "AVATAR_LEAD_FRAMES / AVATAR_FEED_BURST_S"),
     ("Transport + encode + network",         "client_arrival", "probe",         "WEBRTC_VIDEO_BITRATE_MAX / network"),
     ("Browser jitter buffer",                "jitter",         "browser-stats", "CLIENT_JITTER_BUFFER_MS"),
@@ -86,14 +80,14 @@ def build_waterfall(anchors, playout_source="est", capture=None):
         rows.append(dict(stage="Capture: speech-end -> t0 (endpoint silence + turn-end)",
                          delta=round(capture, 3), cum=round(capture, 3),
                          source="driver",
-                         lever="SENSEVOICE_ENDPOINT_SILENCE (self-seg STT) / VAD_STOP_SECS / turn strategy",
+                         lever="FASTER_WHISPER_ENDPOINT_SILENCE (self-seg STT) / VAD_STOP_SECS / turn strategy",
                          status="ok"))
         prev = capture
     else:
         offset = 0.0
         rows.append(dict(stage="Capture: speech-end -> t0 (endpoint silence + turn-end)",
                          delta=None, cum=None, source="driver",
-                         lever="SENSEVOICE_ENDPOINT_SILENCE (self-seg STT) / VAD_STOP_SECS / turn strategy",
+                         lever="FASTER_WHISPER_ENDPOINT_SILENCE (self-seg STT) / VAD_STOP_SECS / turn strategy",
                          status="unknown"))
         prev = 0.0
 

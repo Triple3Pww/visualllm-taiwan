@@ -47,7 +47,7 @@ async def main():
                     msg = await ws.recv()
                     if isinstance(msg, str):
                         continue        # A/V-sync marker (video_start/clock/end), not a frame
-                    # Must match wav2lip_server/app.py's FRAME_HDR (== musetalk_server's): 16 bytes.
+                    # Must match wav2lip_server/app.py's FRAME_HDR (the proto-2 header): 16 bytes.
                     magic, kind, audio_pos = struct.unpack("<4sB3xQ", msg[:16])
                     assert magic == b"MTF2"
                     payload = msg[16:]

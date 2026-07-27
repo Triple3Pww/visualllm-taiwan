@@ -92,12 +92,12 @@ def build_turn(lines, bi, target_s=3.0):
             llm_ttfb = (off(dt), float(re.search(r"TTFB: ([\d.]+)s", txt).group(1)))
         # Match the TTS anchors by SHAPE, not by engine name. Every service here logs
         # "<Name> TTS [text]" from run_tts and is a pipecat "<Name>TTSService", so one pattern
-        # covers cosyvoice, xtts, jaitts and whatever comes next. Hardcoding "CosyVoice" cost the
-        # measure system its headline number the moment TTS_PROVIDER=xtts became the live stack:
-        # "LLM -> TTS", "TTS synth first chunk" AND **END-TO-END** all rendered `?`, silently --
-        # a missing anchor degrades to unknown by design (never a fake latency), which is right,
-        # but it means an engine rename removes the metric without ever failing. A name list would
-        # only move that trap to the next engine.
+        # covers whichever engine is selected, now and later. Hardcoding one engine's name once
+        # cost the measure system its headline number the moment the TTS was switched: "LLM ->
+        # TTS", "TTS synth first chunk" AND **END-TO-END** all rendered `?`, silently -- a missing
+        # anchor degrades to unknown by design (never a fake latency), which is right, but it
+        # means an engine rename removes the metric without ever failing. A name list would only
+        # move that trap to the next engine.
         m1 = re.search(r"run_tts:\d+ - (\S+) TTS \[(.*)\]", txt)
         if m1 and dt >= t0:
             sentences.append((off(dt), m1.group(2)))

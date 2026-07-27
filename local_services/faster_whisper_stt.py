@@ -1,12 +1,12 @@
 """Offline faster-whisper STT that DRIVES ITS OWN TURN-TAKING (self-segmenting).
 
-Same shape as sensevoice_stt.py (this pipeline's transport never pushes VAD frames to the STT --
+Self-segmenting (this pipeline's transport never pushes VAD frames to the STT --
 see that file's header for the full why), but the endpoint detector is Silero VAD's own streaming
-`VADIterator` (PyPI `silero-vad`) instead of the banned sherpa zipformer -- this is the
+`VADIterator` (PyPI `silero-vad`) as the endpoint detector -- this is the
 clean-lineage STT swap for the NCU "no China models" track (docs/ENGINEERING-NOTES.md).
 
 faster-whisper (Whisper small/base, CPU, int8) transcribes each buffered utterance at the
-endpoint, same as SenseVoice does today. zh output -> Traditional via OpenCC, same pattern.
+endpoint. zh output -> Traditional via OpenCC.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from pipecat.services.stt_service import STTService
 from pipecat.utils.time import time_now_iso8601
 
 # Process-wide model cache -- the pipeline is rebuilt on every WebRTC connect (see
-# sensevoice_stt.py's comment for why), and loading Whisper + Silero from disk is not free.
+# a fresh pipeline is built per connect), and loading Whisper + Silero from disk is not free.
 _MODEL_CACHE: dict = {}
 
 
@@ -73,7 +73,7 @@ class FasterWhisperSTTService(STTService):
                  sample_rate: int | None = None, **kwargs):
         kwargs.setdefault("settings", STTSettings(model=f"faster-whisper-{model_name}",
                                                    language=None, extra={}))
-        # Same P54 fix as SenseVoice: our final transcript is already in hand at the endpoint,
+        # P54: our final transcript is already in hand at the endpoint,
         # so the turn strategy shouldn't pay pipecat's 1.0s cloud-STT default wait.
         kwargs.setdefault("ttfs_p99_latency", 0.1)
         super().__init__(sample_rate=sample_rate, **kwargs)
@@ -130,7 +130,7 @@ class FasterWhisperSTTService(STTService):
     def _feed_vad(self, audio: bytes) -> tuple[bool, bool]:
         """Feed raw PCM16 to Silero in fixed 512-sample chunks. Returns (started, ended) --
         True at most once per call for each, matching one endpoint event per run_stt call
-        (the caller polls this every ~20-100ms chunk, same cadence sensevoice_stt.py uses)."""
+        (the caller polls this every ~20-100ms chunk)."""
         import torch
 
         self._vad_scratch += audio

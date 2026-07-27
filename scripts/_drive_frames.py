@@ -1,6 +1,6 @@
-"""Drive the MuseTalk server with a WAV and report frames-vs-audio + render fps.
+"""Drive the avatar server with a WAV and report frames-vs-audio + render fps.
 
-Isolates the server's frame<->audio contract with NO CosyVoice, pipeline, or WebRTC in
+Isolates the server's frame<->audio contract with NO TTS, pipeline, or WebRTC in
 the way -- the cleanest way to answer "why don't the avatar frames equal the audio?" and
 "why does A/V drift on long turns?". Mirrors the real client feed (20ms real-time-paced
 16k chunks, speech_start/speech_end) and separates THREE quantities the log conflates:
@@ -22,7 +22,7 @@ Findings this produced (2026-07-01, prod config fps=12, SIZE=256; docs/PROBLEMS-
 STALE (re-measured 2026-07-17 at the live SIZE=512/SPLIT=1/fps=12): the contention line above no
 longer reproduces. The hog CANNOT starve the render any more (WDDM caps the steal at ~50%, and
 N=8192 == N=4096), so at fps=12 even PyTorch lands ~643ms/seg -- inside the 667ms budget -- and
-drift stays flat at +0.357s with TRT=0, TRT=1, a 100% hog, or real CosyVoice generating. That is
+drift stays flat at +0.357s under a 100% GPU hog or a real TTS generating alongside. That is
 MARGIN, not a fix: P16's mechanism is intact and TRT is what buys the margin (2.05x vs 1.04x).
 To reproduce the drift, tighten the BUDGET rather than raise the load -- drive at fps=25:
     python -m scripts._drive_frames output/reply_concise.wav 25
@@ -34,7 +34,7 @@ NOTE ON PACING: uses ABSOLUTE-deadline sleeps, not cumulative asyncio.sleep(0.02
 the ~15ms timer granularity otherwise makes the feed ~40% slower than real-time and FAKES drift
 (cost an hour of wrong-root-cause before the profile caught it). Keep the absolute deadline.
 
-Run (start the MuseTalk server first; close any /client tab -- it is single-client):
+Run (start the avatar server first; close any /client tab -- it is single-client):
   python -m scripts._drive_frames output/reply_concise.wav 12          # real-time paced (default)
   python -m scripts._drive_frames output/reply_concise.wav 12 burst    # un-paced (pure render)
 """

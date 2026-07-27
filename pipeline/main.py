@@ -39,7 +39,7 @@ from pipeline.stages import (build_avatar, build_llm, build_stt, build_tts, buil
 def _stage_label(obj, suffix: str) -> str:
     """A stage's engine name, taken from the object that was actually constructed.
 
-    Strips the pipecat-style suffix so `SenseVoiceSTTService` reads as `SenseVoice`; falls back to
+    Strips the pipecat-style suffix so `XTTSTTSService` reads as `XTTS`; falls back to
     the bare class name if it does not end that way. Deriving the label instead of writing it down
     is the point -- a hardcoded name cannot be wrong at the moment you type it, only later.
     """
@@ -62,23 +62,18 @@ async def run_bot(transport: BaseTransport, conn=None) -> None:
     meter = TtfoMeter(target_s=config.ttfo_target_s)
 
     # Report what was actually BUILT, after building it -- not what .env was going to build.
-    # This line used to be a hardcoded f-string printed BEFORE the factories ran, with only the
-    # LLM label dynamic, so on the clean-lineage stack it announced "Deepgram STT -> CosyVoice TTS
-    # -> MuseTalk avatar" while SenseVoice, XTTS and Wav2Lip did the work. It is the first thing
-    # anyone reads in the log, and it misled the first ten minutes of the 2026-07-28 review.
-    # Deriving the names from the constructed objects means a new provider labels itself correctly
-    # with no edit here -- the P62 rule, applied to the log instead of to a launcher.
-    # EXCEPT the avatar: both engines are served by the SAME client class (the proto-2 wire
-    # contract is engine-agnostic), so a class name would be a lie there. Only the URL decides
-    # which engine renders, so print the provider AND the URL it will actually talk to -- that
-    # pair is exactly what P60 was about.
-    # The LLM needs the same treatment as the avatar, for the same reason: OpenRouter cloud and a
-    # local Ollama are BOTH pipecat's OpenAILLMService, so the class name would read "OpenAI" for
-    # neither of them. The base URL is what actually decides where the tokens come from.
-    if config.llm_provider == "weather_chain":
-        _llm = f"WeatherChain ({config.weather_chain_url})"
-    else:
-        _llm = f"{config.llm_provider} {config.openrouter_model} @ {config.openrouter_base_url}"
+    # This line used to be a hardcoded f-string printed BEFORE the factories ran, so it could
+    # name one set of engines while a different set did the work. It is the first thing anyone
+    # reads in the log, and it once misled the opening ten minutes of a code review.
+    # Deriving the names from the constructed objects means a new provider labels itself
+    # correctly with no edit here.
+    # EXCEPT the avatar: the client class is engine-agnostic (the proto-2 wire contract is), so
+    # a class name would be a lie there. Only the URL decides which engine renders, so print the
+    # provider AND the URL it will actually talk to.
+    # The LLM needs the same treatment, for the same reason: OpenRouter cloud and a local Ollama
+    # are BOTH pipecat's OpenAILLMService, so the class name would read "OpenAI" for neither of
+    # them. The base URL is what actually decides where the tokens come from.
+    _llm = f"{config.llm_provider} {config.openrouter_model} @ {config.openrouter_base_url}"
     logger.info(
         f"Pipeline: {_stage_label(stt, 'STTService')} STT"
         f" -> {_llm} LLM"
@@ -155,11 +150,7 @@ async def run_bot(transport: BaseTransport, conn=None) -> None:
     async def _warmup_llm():
         # Open the HTTPS connection to the LLM now, so the TLS handshake is done
         # before the user's first message (kills cold start). OpenRouter is
-        # OpenAI-compatible, so the chat.completions warmup applies. The weather chain
-        # has no cheap warmup ping (and no _client), so skip it there -- this warmup
-        # would crash on the custom service otherwise.
-        if config.llm_provider == "weather_chain":
-            return
+        # OpenAI-compatible, so the chat.completions warmup applies.
         model = getattr(getattr(llm, "_settings", None), "model", None)
         try:
             await llm._client.chat.completions.create(
@@ -218,8 +209,8 @@ async def bot(runner_args: RunnerArguments) -> None:
     #     their own wall-clock; `_video_images` (and thus every sync_with_audio frame)
     #     is NEVER read. So with is_live=True the whole sync_with_audio mechanism is a
     #     no-op -- video plays on a free-running clock and drifts vs the voice.
-    # MuseTalk emits video_start/video_clock/video_end markers and its client
-    # (musetalk_video.py) buffers the voice + tags frames sync_with_audio for true lip
+    # The avatar server emits video_start/video_clock/video_end markers and its client
+    # (avatar_client.py) buffers the voice + tags frames sync_with_audio for true lip
     # pinning, so the transport MUST be NON-live for that to work. We couple them off the
     # same flag: sync on (steady) -> is_live False (real sync); sync off (live) -> is_live
     # True (legacy free-running clock, animates but drifts). Idle frames are pushed
@@ -247,8 +238,8 @@ async def bot(runner_args: RunnerArguments) -> None:
             video_out_height=_vout_h,
             # MUST equal the rate the avatar server PUSHES frames, or playout starves/
             # piles up and the face drifts behind the audio (the "laggy/desynced" drift,
-            # then a freeze). The server pumps frames at config.avatar_fps (MuseTalk ~20 --
-            # it frame-drops to that rate so a sub-realtime GPU stays realtime), so this
+            # then a freeze). The server pumps frames at config.avatar_fps (it frame-drops
+            # to that rate so a sub-realtime GPU stays realtime), so this
             # MUST track the same value. Coupled here (and in avatar.py) so they can never
             # diverge again.
             video_out_framerate=max(1, round(config.avatar_fps)),
@@ -373,7 +364,7 @@ def _install_send_trace() -> None:
     RawAudioTrack paces on an absolute 10ms grid anchored at connect, with backpressure
     (write_audio_frame awaits the future add_audio_bytes only resolves once the chunk has drained).
     So ~0.25s has no mechanism yet. The surviving hypothesis is loop contention -- the ONE asyncio
-    loop also carries aiortc's RTP, the pipeline and the MuseTalk websocket pump (P47.2) -- and
+    loop also carries aiortc's RTP, the pipeline and the avatar websocket pump (P47.2) -- and
     turn start is exactly when it is busiest. This MEASURES that rather than assuming it, because
     a confident mechanism that never met a probe is what P31/P33 cost us.
 
