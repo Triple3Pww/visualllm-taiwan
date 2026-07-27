@@ -1,0 +1,630 @@
+{
+  "meta": {
+    "when": "2026-07-28 04:26",
+    "question": "什麼是人工智慧? 請詳細說明。",
+    "machine": "this box (RTX 5060 Ti, Blackwell)",
+    "stack": "faster-whisper STT - OpenRouter LLM - XTTS-v2 TTS - Wav2Lip avatar",
+    "path": "probe",
+    "ttfo": 1.52,
+    "ttfo_target": 3.0,
+    "ttfo_pass": true,
+    "turns": 5,
+    "e2e_median": 3.935,
+    "stage_medians": {
+      "Capture: speech-end -> t0 (endpoint silence + turn-end)": 2.152,
+      "STT finalize -> LLM": 2.153,
+      "LLM first token": 2.844,
+      "LLM -> TTS (sentence-1 flush)": 2.856,
+      "TTS synth first chunk": 3.127,
+      "Avatar render (first frame)": 3.613,
+      "TTS -> bot-start (steady lead-hold)": 3.617,
+      "Transport + encode + network": 3.785,
+      "Browser decode + playout": 3.935
+    },
+    "fresh": {
+      "llm_recv": 0.001,
+      "llm_ttfb": 0.683,
+      "tts_recv": 0.697,
+      "tts_ttfb": 0.951,
+      "render": 1.444,
+      "bot_started": 1.446,
+      "client_arrival": 1.647,
+      "jitter": null,
+      "playout": 1.796,
+      "capture": 2.137
+    },
+    "warm": {
+      "llm_recv": 0.001,
+      "llm_ttfb": 0.75,
+      "tts_recv": 0.753,
+      "tts_ttfb": 0.982,
+      "render": 1.51,
+      "bot_started": 1.513,
+      "client_arrival": 1.649,
+      "jitter": null,
+      "playout": 1.799,
+      "capture": 2.181
+    },
+    "p95": {
+      "llm_recv": 0.002,
+      "llm_ttfb": 0.75,
+      "tts_recv": 0.762,
+      "tts_ttfb": 0.982,
+      "render": 1.519,
+      "bot_started": 1.52,
+      "client_arrival": 1.659,
+      "jitter": null,
+      "playout": 1.809,
+      "capture": 2.178
+    },
+    "history": [
+      {
+        "when": "2026-07-28 04:20",
+        "e2e_median": 4.126
+      }
+    ]
+  },
+  "events": [
+    {
+      "stage": "capture",
+      "t": -5.681,
+      "end": 0,
+      "kind": "span",
+      "label": "User speaking",
+      "why": "Browser mic -> WebRTC -> Silero VAD listens for the end of the utterance.",
+      "src": "log user-turn-started"
+    },
+    {
+      "stage": "stt",
+      "t": -5.681,
+      "end": 0,
+      "kind": "span",
+      "label": "STT receives mic",
+      "why": "STT's input is the live mic the whole time the user talks. Deepgram streams partials; faster-whisper self-segments on a Silero VAD and transcribes the whole buffered utterance at end-of-speech -- so its transcript is already in hand when the endpoint fires.",
+      "src": "log STT stream"
+    },
+    {
+      "stage": "capture",
+      "t": 0,
+      "kind": "turn",
+      "label": "User STOPPED speaking - t0",
+      "why": "The STT endpoint (self-seg) or Silero VAD, plus the turn-analyzer, agree the turn ended. This instant starts the <3s TTFO stopwatch. On the self-segmenting STT the pre-t0 cost is dominated by FASTER_WHISPER_ENDPOINT_SILENCE (trailing silence before the endpoint fires).",
+      "src": "log user-turn-stopped"
+    },
+    {
+      "stage": "stt",
+      "t": 0,
+      "kind": "emit",
+      "label": "STT emits final transcript",
+      "why": "\"什麼是人工智慧? 請詳細說明。\" pushed into the LLM context aggregator.",
+      "src": "log t0"
+    },
+    {
+      "stage": "llm",
+      "t": 0.001,
+      "kind": "recv",
+      "from": "STT",
+      "label": "◯ LLM receives the transcript",
+      "why": "Generation starts here; the LLM was pre-warmed on connect, so no cold start.",
+      "src": "log 'Generating chat from context'"
+    },
+    {
+      "stage": "llm",
+      "t": 0,
+      "end": 0.75,
+      "kind": "span",
+      "label": "OpenRouter generating",
+      "subtle": true,
+      "why": "Streams tokens; the whole answer is ready well before TTS finishes sentence 1.",
+      "src": "log LLM"
+    },
+    {
+      "stage": "llm",
+      "t": 0.75,
+      "kind": "emit",
+      "label": "LLM emits first token",
+      "why": "OpenRouter TTFB 0.749s - the cloud hop is the LLM's main cost.",
+      "src": "log LLM TTFB 0.749s"
+    },
+    {
+      "stage": "tts",
+      "t": 0.753,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 1",
+      "why": "\"人工智慧很簡單。\" First complete sentence flushed early so TTS can start before the full answer exists.",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 0.753,
+      "end": 1.518,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 1",
+      "why": "First audio at TTFB 0.228s; done at +1.52s. This first chunk is the single biggest piece of TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 0.982,
+      "kind": "emit",
+      "label": "TTS emits sentence-1 first chunk",
+      "why": "TTS TTFB 0.228s after receiving the sentence. This is what starts the bot speaking.",
+      "src": "log TTS TTFB 0.228s"
+    },
+    {
+      "stage": "tts",
+      "t": 1.518,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 2",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 1.518,
+      "end": 3.655,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 2",
+      "why": "First audio at TTFB 0.143s; done at +3.65s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 1.661,
+      "kind": "emit",
+      "label": "TTS emits sentence-2 first chunk",
+      "why": "TTS TTFB 0.143s after receiving the sentence.",
+      "src": "log TTS TTFB 0.143s"
+    },
+    {
+      "stage": "tts",
+      "t": 3.655,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 3",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 3.655,
+      "end": 6.58,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 3",
+      "why": "First audio at TTFB 0.154s; done at +6.58s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 3.809,
+      "kind": "emit",
+      "label": "TTS emits sentence-3 first chunk",
+      "why": "TTS TTFB 0.154s after receiving the sentence.",
+      "src": "log TTS TTFB 0.154s"
+    },
+    {
+      "stage": "tts",
+      "t": 6.58,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 4",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 6.58,
+      "end": 9.973,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 4",
+      "why": "First audio at TTFB 0.144s; done at +9.97s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 6.726,
+      "kind": "emit",
+      "label": "TTS emits sentence-4 first chunk",
+      "why": "TTS TTFB 0.144s after receiving the sentence.",
+      "src": "log TTS TTFB 0.144s"
+    },
+    {
+      "stage": "tts",
+      "t": 9.973,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 5",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 9.973,
+      "end": 13.655,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 5",
+      "why": "First audio at TTFB 0.143s; done at +13.65s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 10.116,
+      "kind": "emit",
+      "label": "TTS emits sentence-5 first chunk",
+      "why": "TTS TTFB 0.143s after receiving the sentence.",
+      "src": "log TTS TTFB 0.143s"
+    },
+    {
+      "stage": "tts",
+      "t": 13.655,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 6",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 13.655,
+      "end": 17.351,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 6",
+      "why": "First audio at TTFB 0.147s; done at +17.35s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 13.803,
+      "kind": "emit",
+      "label": "TTS emits sentence-6 first chunk",
+      "why": "TTS TTFB 0.147s after receiving the sentence.",
+      "src": "log TTS TTFB 0.147s"
+    },
+    {
+      "stage": "tts",
+      "t": 17.351,
+      "kind": "recv",
+      "from": "LLM",
+      "label": "◯ TTS receives sentence 7",
+      "why": "Starts as the previous sentence finished - the TTS synthesizes one sentence at a time (serial).",
+      "src": "log run_tts"
+    },
+    {
+      "stage": "tts",
+      "t": 17.351,
+      "end": 19.176,
+      "kind": "span",
+      "label": "TTS synthesizing sentence 7",
+      "why": "First audio at TTFB 0.144s; done at +19.18s. Synthesized while earlier audio is already playing, so it doesn't affect TTFO.",
+      "src": "log run_tts->TTFB"
+    },
+    {
+      "stage": "tts",
+      "t": 17.495,
+      "kind": "emit",
+      "label": "TTS emits sentence-7 first chunk",
+      "why": "TTS TTFB 0.144s after receiving the sentence.",
+      "src": "log TTS TTFB 0.144s"
+    },
+    {
+      "stage": "avatar",
+      "t": 0,
+      "end": 1.513,
+      "kind": "span",
+      "label": "Idle / neutral frames",
+      "subtle": true,
+      "why": "A calm neutral face between turns (real-time fps) so the picture is never frozen while TTS works.",
+      "src": "probe: video pre-speech"
+    },
+    {
+      "stage": "avatar",
+      "t": 0.982,
+      "kind": "recv",
+      "from": "TTS",
+      "label": "◯ Avatar receives the voice",
+      "why": "The avatar forwards the first PCM chunk to the render server the instant TTS emits it (real-time-paced).",
+      "src": "~ TTS first chunk"
+    },
+    {
+      "stage": "avatar",
+      "t": 1.51,
+      "kind": "emit",
+      "label": "Avatar first rendered frame",
+      "why": "First real lip-synced frame back from the render server. The intra-avatar render latency (first voice chunk -> this frame) is the [render] log line.",
+      "src": "log [render] first-frame"
+    },
+    {
+      "stage": "deliver",
+      "t": 1.513,
+      "kind": "turn",
+      "big": true,
+      "label": "Bot started speaking -> TTFO 1.52s",
+      "why": "The VOICE starts reaching the client here. Under steady (video-master) sync the voice is HELD until AVATAR_LEAD_FRAMES lip frames are rendered, then released in step with them -- so this instant is the synced A/V start. TTFO measures it: 1.52s vs the 3s target.",
+      "src": "log [TTFO] (audio-path event)"
+    },
+    {
+      "stage": "avatar",
+      "t": 1.513,
+      "end": 1.513,
+      "kind": "span",
+      "label": "Avatar lip-sync render",
+      "why": "Mouth-region frames, steady/video-master sync (default): the voice is paced to the REAL rendered frames, so a render stall pauses the voice instead of drifting.",
+      "src": "log render window"
+    },
+    {
+      "stage": "deliver",
+      "t": 1.513,
+      "kind": "turn",
+      "label": "Bot stopped speaking - turn complete",
+      "why": "Full answer delivered. Mic un-mutes; the assistant aggregator records the turn.",
+      "src": "log bot-stopped"
+    }
+  ],
+  "handoffs": [
+    {
+      "from": "stt",
+      "to": "llm",
+      "t": 0.001,
+      "what": "final transcript (text)",
+      "note": "The question text enters the LLM (generation starts immediately, pre-warmed)."
+    },
+    {
+      "from": "llm",
+      "to": "tts",
+      "t": 0.753,
+      "what": "sentence 1 (text)",
+      "note": "First complete sentence flushed early, so speech can begin before the full answer exists."
+    },
+    {
+      "from": "tts",
+      "to": "avatar",
+      "t": 0.982,
+      "what": "first voice chunk (16kHz PCM)",
+      "star": true,
+      "note": "TTS -> avatar: the avatar forwards the chunk to the render server the instant TTS emits it."
+    },
+    {
+      "from": "avatar",
+      "to": "deliver",
+      "t": 1.513,
+      "what": "voice starts (synced A/V start)",
+      "note": "Avatar -> browser: under steady the voice is held for the lead cushion, then released paced to the real rendered frames. This synced start is TTFO."
+    }
+  ],
+  "metrics": [
+    {
+      "k": "TTFO",
+      "v": "1.52",
+      "u": "s",
+      "n": "target 3s",
+      "tag": "ok"
+    },
+    {
+      "k": "Audio arrival gap",
+      "v": "306.9",
+      "u": "ms max",
+      "n": "p95 42.0ms",
+      "tag": "bad"
+    },
+    {
+      "k": "Lip offset",
+      "v": "n/a",
+      "u": "",
+      "n": "no video in mp4",
+      "tag": ""
+    },
+    {
+      "k": "Frames / audio pkts",
+      "v": "0",
+      "u": "/ 1967",
+      "n": "over the capture",
+      "tag": ""
+    }
+  ],
+  "waterfall": [
+    {
+      "stage": "Capture: speech-end -> t0 (endpoint silence + turn-end)",
+      "delta": 2.152,
+      "cum": 2.152,
+      "source": "driver",
+      "lever": "FASTER_WHISPER_ENDPOINT_SILENCE (self-seg STT) / VAD_STOP_SECS / turn strategy",
+      "status": "ok"
+    },
+    {
+      "stage": "STT finalize -> LLM",
+      "delta": 0.001,
+      "cum": 2.153,
+      "source": "log",
+      "lever": "STT provider",
+      "status": "ok"
+    },
+    {
+      "stage": "LLM first token",
+      "delta": 0.691,
+      "cum": 2.844,
+      "source": "log",
+      "lever": "OPENROUTER_PROVIDER_ONLY / model",
+      "status": "ok"
+    },
+    {
+      "stage": "LLM -> TTS (sentence-1 flush)",
+      "delta": 0.012,
+      "cum": 2.856,
+      "source": "log",
+      "lever": "none (no splitter)",
+      "status": "ok"
+    },
+    {
+      "stage": "TTS synth first chunk",
+      "delta": 0.271,
+      "cum": 3.127,
+      "source": "log",
+      "lever": "sentence length (fixed cost)",
+      "status": "ok"
+    },
+    {
+      "stage": "Avatar render (first frame)",
+      "delta": 0.486,
+      "cum": 3.613,
+      "source": "log",
+      "lever": "AVATAR_BATCH",
+      "status": "ok"
+    },
+    {
+      "stage": "TTS -> bot-start (steady lead-hold)",
+      "delta": 0.004,
+      "cum": 3.617,
+      "source": "log",
+      "lever": "AVATAR_LEAD_FRAMES / AVATAR_FEED_BURST_S",
+      "status": "ok"
+    },
+    {
+      "stage": "Transport + encode + network",
+      "delta": 0.168,
+      "cum": 3.785,
+      "source": "probe",
+      "lever": "WEBRTC_VIDEO_BITRATE_MAX / network",
+      "status": "ok"
+    },
+    {
+      "stage": "Browser jitter buffer",
+      "delta": null,
+      "cum": null,
+      "source": "browser-stats",
+      "lever": "CLIENT_JITTER_BUFFER_MS",
+      "status": "unknown"
+    },
+    {
+      "stage": "Browser decode + playout",
+      "delta": 0.15,
+      "cum": 3.935,
+      "source": "browser-audio",
+      "lever": "device / OS",
+      "status": "ok"
+    },
+    {
+      "stage": "END-TO-END, user hears",
+      "delta": null,
+      "cum": 3.935,
+      "source": "",
+      "lever": "",
+      "status": "total"
+    }
+  ],
+  "raw": {
+    "anchors_per_turn": [
+      {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.675,
+        "tts_recv": 0.69,
+        "tts_ttfb": 0.927,
+        "render": 1.461,
+        "bot_started": 1.465,
+        "capture": 2.107,
+        "client_arrival": 1.661,
+        "jitter": null,
+        "playout": 1.811
+      },
+      {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.692,
+        "tts_recv": 0.704,
+        "tts_ttfb": 0.975,
+        "render": 1.426,
+        "bot_started": 1.428,
+        "capture": 2.167,
+        "client_arrival": 1.632,
+        "jitter": null,
+        "playout": 1.7819999999999998
+      },
+      {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.749,
+        "tts_recv": 0.764,
+        "tts_ttfb": 0.98,
+        "render": 1.521,
+        "bot_started": 1.522,
+        "capture": 2.152,
+        "client_arrival": 1.633,
+        "jitter": null,
+        "playout": 1.783
+      },
+      {
+        "llm_recv": 0.002,
+        "llm_ttfb": 0.671,
+        "tts_recv": 0.682,
+        "tts_ttfb": 0.926,
+        "render": 1.416,
+        "bot_started": 1.419,
+        "capture": 2.044,
+        "client_arrival": 1.551,
+        "jitter": null,
+        "playout": 1.7009999999999998
+      },
+      {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.75,
+        "tts_recv": 0.753,
+        "tts_ttfb": 0.982,
+        "render": 1.51,
+        "bot_started": 1.513,
+        "capture": 2.181,
+        "client_arrival": 1.649,
+        "jitter": null,
+        "playout": 1.799
+      }
+    ],
+    "agg": {
+      "median": {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.692,
+        "tts_recv": 0.704,
+        "tts_ttfb": 0.975,
+        "render": 1.461,
+        "bot_started": 1.465,
+        "client_arrival": 1.633,
+        "jitter": null,
+        "playout": 1.783,
+        "capture": 2.152
+      },
+      "p95": {
+        "llm_recv": 0.002,
+        "llm_ttfb": 0.75,
+        "tts_recv": 0.762,
+        "tts_ttfb": 0.982,
+        "render": 1.519,
+        "bot_started": 1.52,
+        "client_arrival": 1.659,
+        "jitter": null,
+        "playout": 1.809,
+        "capture": 2.178
+      },
+      "fresh": {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.683,
+        "tts_recv": 0.697,
+        "tts_ttfb": 0.951,
+        "render": 1.444,
+        "bot_started": 1.446,
+        "client_arrival": 1.647,
+        "jitter": null,
+        "playout": 1.796,
+        "capture": 2.137
+      },
+      "warm": {
+        "llm_recv": 0.001,
+        "llm_ttfb": 0.75,
+        "tts_recv": 0.753,
+        "tts_ttfb": 0.982,
+        "render": 1.51,
+        "bot_started": 1.513,
+        "client_arrival": 1.649,
+        "jitter": null,
+        "playout": 1.799,
+        "capture": 2.181
+      }
+    }
+  }
+}
