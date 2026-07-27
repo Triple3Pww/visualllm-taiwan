@@ -1,7 +1,7 @@
 # local_services
 
 The local pieces of the pipeline: the Pipecat client wrappers, the GPU model servers they
-talk to, and the two custom browser clients.
+talk to, and the custom browser client.
 
 ## Pipecat client wrappers
 
@@ -9,53 +9,45 @@ Dropped into the pipeline by the factories in `pipeline/stages/*.py`, chosen by 
 
 | Module | Class | Stage |
 |--------|-------|-------|
-| `cosyvoice_tts.py` | `CosyVoiceTTSService` | streaming TTS (HTTP client). Also serves `TTS_PROVIDER=jaitts` — same `/tts/stream` raw-PCM contract, just a different URL |
-| `sherpa_stt.py` | `SherpaStreamingSTTService` | offline streaming STT (`STT_PROVIDER=sherpa`), in-process on CPU, ~0 VRAM |
-| `musetalk_video.py` | `MuseTalkVideoService` | the lip-sync avatar (websocket client) — **owns the A/V sync**; read it before touching sync |
-| `first_piece_aggregator.py` | `FirstClauseAggregator` | the TTFO first-clause split + the filler-word opener |
-| `weather_chain_llm.py` | `WeatherChainLLMService` | `LLM_PROVIDER=weather_chain` — the NCU Chinese weather bot |
-| `avatar_memory.py` | `MemoryStore` | the weather bot's growing memory (local CPU qwen). Only active with `weather_chain` |
+| `faster_whisper_stt.py` | `FasterWhisperSTTService` | offline STT (`STT_PROVIDER=faster_whisper`), in-process on CPU, ~0 VRAM. Self-segmenting: it carries its own Silero VAD because the transport never pushes VAD frames to the STT |
+| `xtts_tts.py` | `XTTSTTSService` | streaming TTS (HTTP client) against `tts/xtts-server/` |
+| `avatar_client.py` | `AvatarVideoService` | the lip-sync avatar (websocket client) — **owns the A/V sync**; read it before touching sync |
+
+`avatar_client.py` carries no engine name on purpose: it speaks the proto-2 wire contract, and
+the engine sits at the other end of the socket, selected by `AVATAR_URL`.
 
 ## Servers
 
-| Folder | Port | Env | Talks to |
-|--------|------|-----|----------|
-| `musetalk_server/` | 8002 | `musetalk` conda env | `MuseTalkVideoService` |
-| `jaitts_server/` | 8004 | the shared F5 venv | `CosyVoiceTTSService` (Thai only) |
+| Folder | Port | Interpreter | Talks to |
+|--------|------|-------------|----------|
+| `wav2lip_server/` | 8003 | system python | `AvatarVideoService` |
 | `config_panel/` | 7870 | system python | the browser — edits `.env` + restarts the stack |
 
-**The CosyVoice TTS server is NOT here** — it lives at **`tts/cosyvoice-server/`** (repo root) and runs
-on vLLM inside WSL on `:8001`. It was merged into this repo on 2026-07-14; before that it was a separate
-repo, and a stale copy of it here had silently rotted.
+**The TTS server is not here** — it lives at **`tts/xtts-server/`** (repo root) on `:8004`, in its
+own venv (`coqui-tts` pins `transformers<5` while the pipeline runs 5.x).
 
-`musetalk_server/` defaults to the **TensorRT** render path (`MUSETALK_TRT=1`, ~1.5× faster — it is what
-holds A/V sync under shared-GPU contention; `docs/PROBLEMS-AND-FIXES.md` P16). Engines (`trt_cache/`,
-~1.75 GB, gitignored, GPU-specific) are built once with `musetalk_server/trt_build.py`; any load failure
-falls back to PyTorch silently.
+`wav2lip_server/` needs a checkpoint that is **not committed** (~145 MB) — see its `SETUP.md`.
+There is no TensorRT path for this model; it runs plain PyTorch or the checkpoint's own
+TorchScript graph.
 
-## Browser clients
+Which server a given `.env` selects is decided in exactly one place, `service_registry.py`, which
+the two PowerShell launchers and the config panel all read. Do not restate that mapping anywhere
+else: two copies of it is how a launcher starts one engine while `.env` selects another.
+
+## Browser client
 
 `studio_client/` (`/studio/`) — a self-contained vanilla-JS page, no build step, mounted by
-`pipeline/main.py`. It speaks the same `POST /api/offer` SmallWebRTC signaling as the prebuilt `/client`
-bundle, and additionally does the split-mode mouth-crop compositing, the chat transcript, and (since
-2026-07-14) the receive-side jitter buffer + the phone-loudspeaker route — all fed by
-`GET /client/ice-config`. (`nimbus_client/` was a second, ~740-line verbatim JS copy of this page
-differing only in theme; removed 2026-07-14 — `/studio/` is now the single custom client for every
-avatar preset, including "nimbus".)
+`pipeline/main.py`. It speaks the same `POST /api/offer` SmallWebRTC signaling as the prebuilt
+`/client` bundle, and additionally does the split-mode mouth-crop compositing, the chat
+transcript, and the receive-side jitter buffer + phone-loudspeaker route — all fed by
+`GET /client/ice-config`.
 
-**`/client` (the pipecat prebuilt bundle) is unsupported while `MUSETALK_SPLIT=1`** — it cannot composite,
-so it would show a floating mouth crop. Use `/studio/`.
+**`/client` (the pipecat prebuilt bundle) is unsupported while `AVATAR_SPLIT=1`** — it cannot
+composite, so it would show a floating mouth crop. Use `/studio/`.
 
-## Removed 2026-07-14
+## VRAM
 
-`moss_server/` (MOSS-TTS-Realtime, `:8003`), `funasr_server/` + `funasr_stt.py` (SenseVoice STT). Neither
-was ever selected in `.env` — an untried fallback is not a safety net. Both are in git history.
-
-## VRAM reality (16 GB, shared)
-
-CosyVoice on vLLM (~2 GB at the 0.07 util default) and MuseTalk (~3.3 GB since `MUSETALK_FREE_TORCH=1`)
-share the one card; all three services up leaves **~9.5 GB free**. **Load order is insurance, not a
-requirement** (re-measured 2026-07-17): vLLM loads fine SECOND onto a MuseTalk-occupied card — the old
-"No available memory for the cache blocks" crash does not reproduce at util 0.07 *or* 0.30, because vLLM
-budgets `total_card x util` without charging other processes against it (wall ~0.79).
-`scripts/launch.ps1` still starts CosyVoice first, which is free to keep. `docs/PROBLEMS-AND-FIXES.md` P15 §2.
+XTTS (~2.9 GB) and Wav2Lip share one card. Neither is large, but they contend for compute during
+a turn: the TTS is synthesizing while the renderer is rendering, which is why the renderer cannot
+promise a frame rate and why the A/V sync is structural rather than assumed. See `PAPER-NOTES.md`
+§4.

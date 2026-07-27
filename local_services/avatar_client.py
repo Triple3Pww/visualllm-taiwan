@@ -1,29 +1,33 @@
-"""MuseTalk local lip-sync avatar as a Pipecat FrameProcessor.
+"""The pipeline-side avatar client: a Pipecat FrameProcessor that owns the A/V sync.
 
-Sits between TTS and transport.output(). It streams the TTS audio to a local MuseTalk
-server over a websocket, receives lip-synced RGB frames back, and pushes both video
+Sits between TTS and transport.output(). It streams the TTS audio to the local avatar server
+over a websocket, receives lip-synced RGB frames back, and pushes both video
 (OutputImageRawFrame) and audio (TTSAudioRawFrame) downstream IN SYNC.
 
-A/V sync is the hard part. The server renders with some
-latency, so we cannot just forward the audio immediately and let the video free-run (that is
-the desync). Instead every server frame is SELF-DESCRIBING (proto 2, P51): a 16-byte header
-carries kind (real render / held re-send / idle) + audio_pos, the cumulative 16k samples the
-server actually consumed rendering it. This client buffers the voice and, per real frame,
-releases the audio due by that frame's audio_pos, tagging the frame
-`OutputImageRawFrame.sync_with_audio=True` so the transport (non-live) pins each frame to its
-audio position -- pairing is the server's own account, so an fps disagreement or a held frame
-can never shift the audio<->lip mapping. `video_start`/`video_end` markers still bound the
-turn (activation, tail drain, close fade); `video_clock` is diagnostic. A server that never
-acks proto 2 trips the loud unsynced fallback. Two strategies (AVATAR_SYNC_MODE):
+Engine-agnostic by construction, which is why this file carries no engine's name: it speaks
+the proto-2 wire contract, and the engine lives at the other end of the socket, chosen by
+AVATAR_URL.
 
-  steady    : release incrementally as `video_clock` advances. Because MuseTalk renders
-              steadily at ~real-time (no diffusion warmup), the clock advances smoothly so the
-              voice plays smoothly -- low latency, no stutter.
+A/V sync is the hard part. The server renders with some latency, so we cannot just forward the
+audio immediately and let the video free-run (that is the desync). Instead every server frame
+is SELF-DESCRIBING (proto 2, P51): a 16-byte header carries kind (real render / held re-send /
+idle) + audio_pos, the cumulative 16k samples the server actually consumed rendering it. This
+client buffers the voice and, per real frame, releases the audio due by that frame's audio_pos,
+tagging the frame `OutputImageRawFrame.sync_with_audio=True` so the transport (non-live) pins
+each frame to its audio position -- pairing is the server's own account, so an fps disagreement
+or a held frame can never shift the audio<->lip mapping. `video_start`/`video_end` markers still
+bound the turn (activation, tail drain, close fade); `video_clock` is diagnostic. A server that
+never acks proto 2 trips the loud unsynced fallback. Two strategies (AVATAR_SYNC_MODE):
+
+  steady    : release incrementally as `video_clock` advances. While the server renders at or
+              above real time the clock advances smoothly, so the voice plays smoothly -- low
+              latency, no stutter. If the render underflows, the VOICE PAUSES rather than the
+              lips drifting; that is the deliberate tradeoff of video-master.
   prerender : buffer the whole short reply, release it all aligned on `video_end` -- near-perfect
               sync at the cost of ~one render's worth of extra start delay.
 
 Set AVATAR_SYNC_WITH_AUDIO=0 to fall back to the old free-running behaviour.
-Talks to local_services/musetalk_server/ (FastAPI + websocket). Requires `pip install websockets`.
+Talks to local_services/wav2lip_server/ (FastAPI + websocket). Requires `pip install websockets`.
 """
 from __future__ import annotations
 
@@ -36,8 +40,7 @@ import numpy as np
 import websockets
 from loguru import logger
 
-# Engine-neutral avatar knobs (AVATAR_*): this client is shared by BOTH servers, so its knobs
-# were never MuseTalk-specific. Deprecated MUSETALK_* spelling still accepted.
+# Engine-neutral avatar knobs (AVATAR_*): they describe the avatar STAGE, not any one engine.
 from local_services.avatar_env import avatar_env
 
 from pipecat.frames.frames import (
@@ -53,9 +56,9 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-MUSETALK_SR = 16000  # Whisper (server-side) expects 16 kHz mono
+AVATAR_SR = 16000  # Whisper (server-side) expects 16 kHz mono
 
-# proto-2 frame header (mirrors musetalk_server/app.py): magic 4s | kind u8 | 3 pad |
+# proto-2 frame header (mirrors the avatar server's FRAME_HDR): magic 4s | kind u8 | 3 pad |
 # audio_pos u64 LE. kind 0 = real render, 1 = held re-send, 2 = idle/neutral. audio_pos =
 # cumulative 16k samples of the turn's audio covered once the frame shows -- the server's
 # own account of what it rendered, which replaces both the i/fps pairing arithmetic and
@@ -65,7 +68,7 @@ FRAME_MAGIC = b"MTF2"
 
 
 def _to_16k_mono_pcm(audio: bytes, in_rate: int, channels: int) -> bytes:
-    """Resample int16 PCM to 16 kHz mono for the MuseTalk server."""
+    """Resample int16 PCM to 16 kHz mono for the avatar server."""
     if len(audio) & 1:
         audio = audio[:-1]  # should never fire: run_tts aligns frames at the producer. Kept as
         #                     a crash guard only -- int16 needs an even byte count or np.frombuffer
@@ -76,8 +79,8 @@ def _to_16k_mono_pcm(audio: bytes, in_rate: int, channels: int) -> bytes:
         return b""
     if channels and channels > 1:
         a = a.reshape(-1, channels).mean(axis=1)
-    if in_rate and in_rate != MUSETALK_SR:
-        n_out = int(round(a.shape[0] * MUSETALK_SR / in_rate))
+    if in_rate and in_rate != AVATAR_SR:
+        n_out = int(round(a.shape[0] * AVATAR_SR / in_rate))
         if n_out <= 0:
             return b""
         src = np.arange(a.shape[0], dtype=np.float64)
@@ -86,7 +89,7 @@ def _to_16k_mono_pcm(audio: bytes, in_rate: int, channels: int) -> bytes:
     return a.astype(np.int16).tobytes()
 
 
-class MuseTalkVideoService(FrameProcessor):
+class AvatarVideoService(FrameProcessor):
     def __init__(
         self,
         *,
@@ -109,7 +112,7 @@ class MuseTalkVideoService(FrameProcessor):
         #     and bounded -- we stop feeding the server when it falls > MAX_LAG behind, so on a
         #     slow/contended GPU the lips skip stale content to stay current instead of dragging
         #     the WHOLE voice slow/late. This is the only sane behaviour when the render can't
-        #     sustain real-time (MuseTalk shares the GPU with CosyVoice).
+        #     sustain real-time (the renderer shares the GPU with the TTS).
         #   steady / prerender = VIDEO-MASTER (sync_with_audio pinning) -- tight sync ONLY when the
         #     render keeps up; on a slow GPU they make the voice lag. Kept for fast-GPU setups.
         self._mode = (avatar_env("AVATAR_SYNC_MODE", "steady") or "steady").lower()
@@ -181,7 +184,7 @@ class MuseTalkVideoService(FrameProcessor):
         self._server_real = 0
 
         # --- smooth end-of-turn close (steady) ---
-        # MuseTalk can't ease the mouth shut itself (silence renders a PARTED mouth, not closed
+        # The renderer can't ease the mouth shut itself (silence renders a PARTED mouth, not closed
         # lips -- measured), so at end of turn we cross-dissolve the last spoken frame -> the rest
         # pose over K frames. Those frames are pushed FREE-RUN (untagged, like the idle loop) by
         # _play_close_fade, never through _emit_pair: a client-synthesized blend has no audio_pos
@@ -224,7 +227,7 @@ class MuseTalkVideoService(FrameProcessor):
         self._deliv_active = False
         self._deliv_v: list[bytes] = []          # delivered RGB frame buffers, in order
         self._deliv_a = bytearray()              # delivered voice PCM (downstream sample rate)
-        self._deliv_sr = MUSETALK_SR
+        self._deliv_sr = AVATAR_SR
         self._deliv_ch = 1
 
     def _write_deliv_dump(self):
@@ -257,10 +260,10 @@ class MuseTalkVideoService(FrameProcessor):
             with wave.open(out, "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
-                w.setframerate(MUSETALK_SR)
+                w.setframerate(AVATAR_SR)
                 w.writeframes(bytes(self._pcm_dump))
             logger.info(f"[pcm-dump] wrote {len(self._pcm_dump)//2} samples "
-                        f"({len(self._pcm_dump)/2/MUSETALK_SR:0.2f}s) -> {out}")
+                        f"({len(self._pcm_dump)/2/AVATAR_SR:0.2f}s) -> {out}")
         except Exception:  # noqa: BLE001
             logger.exception("[pcm-dump] failed")
 
@@ -272,7 +275,7 @@ class MuseTalkVideoService(FrameProcessor):
         try:
             await self._open_ws()
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"MuseTalk initial connect failed ({e!r}); loop will retry.")
+            logger.warning(f"Avatar server initial connect failed ({e!r}); loop will retry.")
         self._recv_task = asyncio.create_task(self._receive_loop())
         if self._feed_task is None:
             self._feed_task = asyncio.create_task(self._feed_loop())
@@ -280,7 +283,7 @@ class MuseTalkVideoService(FrameProcessor):
             self._watch_task = asyncio.create_task(self._watch_loop())
 
     async def _open_ws(self):
-        logger.info(f"Connecting to MuseTalk server at {self._ws_url} "
+        logger.info(f"Connecting to avatar server at {self._ws_url} "
                     f"(sync={'on:'+self._mode if self._sync else 'off'})")
         _t0 = asyncio.get_running_loop().time()
         self._ws = await websockets.connect(
@@ -288,7 +291,7 @@ class MuseTalkVideoService(FrameProcessor):
         )
         # This connect blocks StartFrame propagation (the service opens the ws in start()), so
         # if it is slow the whole pipeline-ready is gated on it -- time it to see the true cost.
-        logger.info(f"MuseTalk ws connected in {(asyncio.get_running_loop().time()-_t0)*1000:.0f}ms")
+        logger.info(f"Avatar ws connected in {(asyncio.get_running_loop().time()-_t0)*1000:.0f}ms")
         # Request proto 2 (self-describing frames). _proto2 flips on the server's ack
         # marker only, and resets here per connection. Synced mode REQUIRES proto 2 now
         # (the index/fps pairing was deleted, P51): an older server that never acks trips
@@ -371,7 +374,7 @@ class MuseTalkVideoService(FrameProcessor):
                 break
             except Exception as e:  # noqa: BLE001
                 if not self._closing:
-                    logger.warning(f"MuseTalk ws dropped ({e!r}); reconnecting...")
+                    logger.warning(f"Avatar ws dropped ({e!r}); reconnecting...")
             finally:
                 ws, self._ws = self._ws, None
                 if ws is not None:
@@ -435,7 +438,7 @@ class MuseTalkVideoService(FrameProcessor):
             # Synced pairing REQUIRES the per-frame audio_pos now, so fail LOUDLY into the same
             # unsynced fallback _fallback_watch uses (voice forwarded immediately, frames
             # free-run) instead of silently mis-pairing.
-            logger.warning("MuseTalk server sent a bare frame (no proto-2 header); synced "
+            logger.warning("Avatar server sent a bare frame (no proto-2 header); synced "
                            "pairing needs proto 2 -- forwarding this turn unsynced.")
             self._unsynced = True
             await self._drain_audio()
@@ -505,7 +508,7 @@ class MuseTalkVideoService(FrameProcessor):
         kind = evt.get("type")
         if kind == "proto":
             self._proto2 = int(evt.get("v", 1)) >= 2
-            logger.info(f"MuseTalk server speaks proto {evt.get('v', 1)} "
+            logger.info(f"Avatar server speaks proto {evt.get('v', 1)} "
                         f"(per-frame audio_pos pairing {'ON' if self._proto2 else 'off'}).")
         elif kind == "video_start":
             # New turn segment. TTSStartedFrame already reset the turn (audio + buffers) BEFORE
@@ -561,7 +564,7 @@ class MuseTalkVideoService(FrameProcessor):
         Caller holds the lock. The frame's own audio_pos -- what the server ACTUALLY consumed
         rendering it -- defines the audio due; the old i/fps index arithmetic went with proto 1
         (P51), so an fps disagreement can't shift the mapping."""
-        ft = self._vpos[i] / MUSETALK_SR
+        ft = self._vpos[i] / AVATAR_SR
         while self._aidx < len(self._abuf) and self._abuf[self._aidx][0] <= ft:
             _e, af, ad = self._abuf[self._aidx]
             self._aidx += 1
@@ -577,7 +580,7 @@ class MuseTalkVideoService(FrameProcessor):
             self._last_hold_log = now
             hold = self._audio_clock_s - self._released_idx / self._fps
             logger.info(
-                f"[musetalk sync] hold={hold:0.2f}s (audio {self._audio_clock_s:0.1f}s, "
+                f"[avatar sync] hold={hold:0.2f}s (audio {self._audio_clock_s:0.1f}s, "
                 f"video {self._released_idx/self._fps:0.1f}s) "
                 f"abuf={len(self._abuf)-self._aidx} vbuf={len(self._vbuf)-self._released_idx}"
             )
@@ -603,7 +606,7 @@ class MuseTalkVideoService(FrameProcessor):
         eases shut at end of turn. Untagged frames (like the idle loop) so the non-live transport
         draws them on its own clock. They CANNOT be audio-paired: a synthesized blend carries no
         audio_pos for _emit_pair, and the voice is drained, so a tagged frame would never be
-        clocked out (P12's three failed delivery attempts). We blend PIXELS because MuseTalk renders
+        clocked out (P12's three failed delivery attempts). We blend PIXELS because the renderer emits
         silence as a PARTED mouth, not closed (measured), so feeding it can't close the mouth. The
         final blended frame == the rest pose, so the neutral the server holds afterwards is seamless.
         Best-effort: any failure just leaves the prior clean snap."""
@@ -684,7 +687,7 @@ class MuseTalkVideoService(FrameProcessor):
         except asyncio.CancelledError:
             return
         if not self._video_active and self._abuf and self._aidx < len(self._abuf):
-            logger.warning(f"MuseTalk sync: no video markers within {self._fallback_s}s; "
+            logger.warning(f"Avatar sync: no video markers within {self._fallback_s}s; "
                            "forwarding voice unsynced for this turn.")
             self._unsynced = True
             await self._drain_audio()
@@ -785,7 +788,7 @@ class MuseTalkVideoService(FrameProcessor):
             await self.push_frame(frame, direction)
 
         elif isinstance(frame, TTSAudioRawFrame):
-            sr = getattr(frame, "sample_rate", MUSETALK_SR) or MUSETALK_SR
+            sr = getattr(frame, "sample_rate", AVATAR_SR) or AVATAR_SR
             ch = getattr(frame, "num_channels", 1) or 1
             dur = (len(frame.audio) // (2 * ch)) / sr
             if self._t_audio_first is None:   # first voice chunk of the turn = audio start

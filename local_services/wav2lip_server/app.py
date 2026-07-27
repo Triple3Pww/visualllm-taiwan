@@ -1,22 +1,20 @@
-"""Wav2Lip talking-head server -- clean-lineage avatar path for the NCU track.
+"""Wav2Lip talking-head server -- the avatar engine.
 
-Speaks the SAME proto-2 websocket contract as local_services/musetalk_server/app.py (config /
-speech_start / speech_end / reset JSON in; binary RGB frames + 16-byte proto-2 headers out), so
-the existing pipeline client (local_services/musetalk_video.py) works against this server
-unmodified -- just point AVATAR_URL at this process's port instead.
+Speaks the proto-2 websocket contract (config / speech_start / speech_end / reset JSON in;
+binary RGB frames + 16-byte proto-2 headers out), so the pipeline client
+(local_services/avatar_client.py) works against it unmodified -- the client is engine-agnostic
+and AVATAR_URL is what selects this process.
 
 Render quality ceiling: Wav2Lip's face crop is a fixed 96x96px (an architectural constant of the
 model, not a tuning knob) -- this is the "96px mouth" the handoff's spike already eye-rejected once
-(docs/NCU-CLEAN-LINEAGE-HANDOFF.md Sec 3a, in the source repo). Kept anyway per the professor's
-ruling.
+-- a real quality ceiling, not a tuning knob, and worth knowing before judging the output.
 
-No TRT path exists for this model (MuseTalk's TensorRT tooling is MuseTalk-specific) -- this first
-pass runs plain PyTorch (or the checkpoint's own TorchScript graph -- see SETUP.md's packaging note).
+This runs plain PyTorch (or the checkpoint's own TorchScript graph -- see SETUP.md's packaging
+note); there is no TensorRT path for this model.
 
-Knobs: this server reads the SAME engine-neutral AVATAR_* set MuseTalk does (see
-local_services/avatar_env.py). The ones it cannot honour -- TRT, GPU_COMPOSITE, FREE_TORCH, the
-idle loop, MuseTalk's landmark PAD/MARGIN/PARSING_MODE -- are reported at startup as ignored
-rather than silently doing nothing.
+Knobs: this server reads the engine-neutral AVATAR_* set (see local_services/avatar_env.py).
+The ones it cannot honour are reported at startup as ignored rather than silently doing
+nothing.
 
 (Superseded note, kept because it describes a real trap: this docstring used to say the handler
 "omits the steady/live sync-mode branch and the lead-frame cushion, and always behaves like
@@ -42,16 +40,16 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-# The SAME engine-neutral knobs MuseTalk reads (AVATAR_*). Sharing the reader is the point: a
-# default that disagrees between the two servers silently changes behaviour when AVATAR_PROVIDER
-# is switched, which is exactly how AVATAR_LEAD_FRAMES sat at 6 here and 14 there.
+# The engine-neutral avatar knobs (AVATAR_*). Sharing ONE reader is the point: a default that
+# disagrees between two servers silently changes behaviour when AVATAR_PROVIDER is switched,
+# which is exactly how AVATAR_LEAD_FRAMES once sat at 6 in one server and 14 in another.
 from local_services.avatar_env import avatar_env, frame_size, warn_ignored
 
 # What THIS engine implements. Everything else in avatar_env.SERVER_KNOBS is reported at startup
 # as ignored, which is what lets the whole avatar stage use ONE uniform AVATAR_ prefix without a
-# knob silently doing nothing: no TensorRT path, no GPU-composite (this pastes directly, with no
-# soft mask), no breathing idle loop, and the face crop comes from a prebaked bbox rather than
-# MuseTalk's landmark padding, so PAD/MARGIN/PARSING_MODE have no meaning here.
+# knob silently doing nothing. Today this is the only avatar engine, so the two sets match and
+# nothing is reported -- keep the declaration anyway: it is what a SECOND engine would be
+# checked against, and it is cheaper to maintain than to reconstruct.
 _SUPPORTED = {
     "AVATAR_REF", "AVATAR_BBOX_JSON", "AVATAR_SIZE", "AVATAR_FPS", "AVATAR_SEG_FRAMES",
     "AVATAR_BATCH", "AVATAR_BASE_MAX", "AVATAR_SPLIT", "AVATAR_SPLIT_SIZE",
@@ -60,28 +58,28 @@ _SUPPORTED = {
 }
 
 SERVER_DIR = Path(__file__).resolve().parent
-AVATAR_REF = Path(avatar_env("AVATAR_REF", "assets/avatar_leo.png")).resolve()
-BBOX_JSON = Path(avatar_env("AVATAR_BBOX_JSON", "assets/avatar_leo.bbox.json")).resolve()
+AVATAR_REF = Path(avatar_env("AVATAR_REF", "assets/avatar_studio_match.png")).resolve()
+BBOX_JSON = Path(avatar_env("AVATAR_BBOX_JSON", "assets/avatar_studio_match.bbox.json")).resolve()
 CHECKPOINT = SERVER_DIR / "checkpoints" / os.getenv("WAV2LIP_CHECKPOINT", "wav2lip_gan.pth")
-IMAGE_SIZE = int(avatar_env("AVATAR_SIZE", "512"))   # output frame px, same knob name as MuseTalk
+IMAGE_SIZE = int(avatar_env("AVATAR_SIZE", "512"))   # output frame px
 DEFAULT_FPS = int(avatar_env("AVATAR_FPS", "20"))
 FACE_SIZE = 96   # Wav2Lip architectural constant, not configurable
 MEL_STEP_SIZE = 16
-AUDIO_SR = 16000   # the lip-sync audio rate this server is fed, as MuseTalk's
-SEGMENT_FRAMES = int(avatar_env("AVATAR_SEG_FRAMES", "8"))   # render granularity, as MuseTalk's
-BATCH_SIZE = int(avatar_env("AVATAR_BATCH", "8"))   # UNet frames per GPU call, as MuseTalk's
+AUDIO_SR = 16000   # the lip-sync audio rate this server is fed
+SEGMENT_FRAMES = int(avatar_env("AVATAR_SEG_FRAMES", "8"))   # render granularity
+BATCH_SIZE = int(avatar_env("AVATAR_BATCH", "8"))   # UNet frames per GPU call
 IDLE_WATCHDOG_S = float(avatar_env("AVATAR_IDLE_WATCHDOG_S", "3.0"))
 _render_lock = asyncio.Lock()      # one GPU inference at a time across the process
 _active_closed: asyncio.Event | None = None   # signals the previous connection's pump to stop
-# Split mode, same knobs + same wire contract as MuseTalk (musetalk_server/app.py:92-93).
-# Load-bearing for any NON-SQUARE portrait: the full-frame path resizes the whole source to
-# (size,size), which only preserves proportions when the source is already square -- every
-# MuseTalk portrait is (1024x1024, 1310x1310, 1537x1537), but Leo's is 2730x1536 (16:9), so
-# full-frame squashes him 1.78x horizontally. Split mode never resizes the whole frame: the
-# client paints the background at its NATIVE aspect and composites this crop into the bbox.
+# Split mode. Load-bearing for any NON-SQUARE portrait: a naive full-frame path that resized
+# the whole source to (size,size) would preserve proportions only for an already-square source,
+# and squash a 16:9 portrait by 1.78x. (frame_size() now keeps the source aspect on the
+# full-frame path too, so this is no longer the ONLY safe route -- but split mode avoids the
+# question structurally: it never resizes the whole frame, and the client paints the background
+# at its NATIVE aspect and composites this crop into the bbox.)
 SPLIT = avatar_env("AVATAR_SPLIT", "0").lower() in ("1", "true", "yes")
 SPLIT_SIZE = int(avatar_env("AVATAR_SPLIT_SIZE", "256"))
-BASE_MAX = int(avatar_env("AVATAR_BASE_MAX", "768"))   # source-portrait long-side cap, as MuseTalk
+BASE_MAX = int(avatar_env("AVATAR_BASE_MAX", "768"))   # source-portrait long-side cap
 
 
 @asynccontextmanager
@@ -128,11 +126,10 @@ class Wav2LipEngine:
         base_bgr = cv2.imread(str(self.ref_path))
         if base_bgr is None:
             raise RuntimeError(f"could not read {self.ref_path}")
-        # Cap the source portrait's long side, matching MuseTalk's _cap (musetalk_server/app.py:
-        # 387-393) so both servers work in the same coordinate space. Uncapped, split mode ships
-        # Leo's native 2730x1536 as the /studio overlay background -- a 5.1MB PNG, 8x the 594KB
-        # that P57 had to get off the connect path. The prep script measured the bbox in FULL-RES
-        # coords, so it scales with the frame. Raise AVATAR_BASE_MAX for a sharper background.
+        # Cap the source portrait's long side. Uncapped, split mode would ship the native
+        # portrait as the /studio overlay background -- a multi-megabyte PNG on the connect path,
+        # which P57 had to get rid of. The prep script measured the bbox in FULL-RES coords, so
+        # it scales with the frame. Raise AVATAR_BASE_MAX for a sharper background.
         h, w = base_bgr.shape[:2]
         m = max(h, w)
         if m > BASE_MAX:
@@ -174,7 +171,7 @@ class Wav2LipEngine:
 
         self._ready = True
         # Warmup: pay the one-time CUDA context / cuDNN autotune / allocator costs NOW rather
-        # than on the user's first turn, the same reason MuseTalkEngine._warmup() exists.
+        # than on the user's first turn.
         # Measured before this: the first segment cost mel=650ms + infer=1205ms against ~1ms +
         # ~90ms warm -- 1.85s of a 2.83s time-to-first-frame, paid by whoever speaks first.
         # Runs through the real render_segment path so it warms exactly what a turn will use.
@@ -213,25 +210,27 @@ class Wav2LipEngine:
     def _paste(self, face_96_bgr: np.ndarray, base_bgr: np.ndarray) -> np.ndarray:
         """Resize the predicted 96x96 face back into the cached bbox on a fresh copy of the
         base frame -- direct paste, matching the original Wav2Lip inference.py convention
-        (no soft alpha mask; MuseTalk's blended composite is a MuseTalk-specific refinement)."""
+        (no soft alpha mask -- a blended composite would be a refinement this engine does not
+        implement)."""
         resized = cv2.resize(face_96_bgr, (self._x2 - self._x1, self._y2 - self._y1))
         base_bgr[self._y1:self._y2, self._x1:self._x2] = resized
         return base_bgr
 
     def _frame_to_bytes(self, full_bgr: np.ndarray) -> bytes:
         """Resize the WHOLE, uncropped source frame to the delivered frame size, which keeps the
-        SOURCE's aspect ratio (avatar_env.frame_size) -- matches MuseTalkEngine._frame_to_bytes.
+        SOURCE's aspect ratio (avatar_env.frame_size).
 
         Two rejected alternatives, both tried live: center-square-cropping the source first zooms
         into the middle of a wide portrait ("the avatar img is too big"), and resizing to a flat
-        (size,size) squashes it -- Leo 1.78x too narrow, which is the bug this replaced."""
+        (size,size) squashes it -- a 16:9 portrait comes out 1.78x too narrow, which is the bug
+        this replaced."""
         resized = cv2.resize(full_bgr, self._frame_wh, interpolation=cv2.INTER_AREA)
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
         return rgb.astype(np.uint8).tobytes()
 
     def _crop_split(self, full_bgr: np.ndarray) -> bytes:
-        """Fixed-size RGB mouth crop for split mode -- matches MuseTalkEngine._crop_split
-        (musetalk_server/app.py:576-585). The client un-stretches it into the bbox rect."""
+        """Fixed-size RGB mouth crop for split mode. The client un-stretches it into the bbox
+        rect."""
         crop = full_bgr[self._y1:self._y2, self._x1:self._x2]
         out = cv2.resize(crop, (self._split_size, self._split_size), interpolation=cv2.INTER_AREA)
         rgb = cv2.cvtColor(out, cv2.COLOR_BGR2RGB)
@@ -239,25 +238,24 @@ class Wav2LipEngine:
 
     def _wire_bytes(self, full_bgr: np.ndarray) -> bytes:
         """What actually goes on the wire: the mouth crop in split mode, else the whole frame.
-        Mirrors where MuseTalk makes the same choice (_composite's `return self._crop_split(...)`)."""
+        The choice is made HERE, once, so the wire format has a single decision point."""
         return self._crop_split(full_bgr) if self._split else self._frame_to_bytes(full_bgr)
 
     def neutral_frame(self) -> bytes:
-        """The rest pose, as MuseTalkEngine.neutral_frame(). The pump settles here between
+        """The rest pose. The pump settles here between
         turns so the face doesn't rest on the last SPOKEN frame (a parted mouth)."""
         return self._neutral
 
     def samples_for_frames(self, n_frames: int, fps: int | None = None) -> int:
-        """Samples that render to EXACTLY n_frames, mirroring MuseTalkEngine.samples_for_frames
-        (app.py:473). Size to the frame's UPPER sample boundary: at an fps that doesn't divide
-        16000 a truncating int(sr/fps)*n loses a frame per segment, and that deficit accumulates
-        until the avatar finishes ahead of the audio (P9)."""
+        """Samples that render to EXACTLY n_frames. Size to the frame's UPPER sample boundary:
+        at an fps that doesn't divide 16000 a truncating int(sr/fps)*n loses a frame per
+        segment, and that deficit accumulates until the avatar finishes ahead of the audio
+        (P9)."""
         f = fps or self.fps
         return int(math.ceil(n_frames * AUDIO_SR / max(1, f)))
 
     def render_segment(self, audio: np.ndarray) -> list[bytes]:
-        """One audio segment (float32 [-1,1] @16k) -> list of RGB frame buffers, mirroring
-        MuseTalkEngine.render_segment's external contract exactly."""
+        """One audio segment (float32 [-1,1] @16k) -> list of RGB frame buffers."""
         prof = avatar_env("AVATAR_PROFILE")
         t0 = time.time()
         # Frame count comes from the REAL audio length, before the padding below.
@@ -300,7 +298,7 @@ class Wav2LipEngine:
 
         out: list[bytes] = []
         torch = self.torch
-        # Run the UNet AVATAR_BATCH frames at a time (MuseTalk batches 8 the same way). Each
+        # Run the UNet AVATAR_BATCH frames at a time. Each
         # frame is an independent forward pass -- only the mel window differs -- so batching is
         # pure arithmetic rearrangement: the pixels are unchanged (archive/_wav2lip_batch_test.py
         # asserts that against the batch=1 render, within the 1 LSB a reordered reduction can
@@ -338,8 +336,7 @@ engine = Wav2LipEngine(AVATAR_REF, BBOX_JSON, CHECKPOINT, IMAGE_SIZE, DEFAULT_FP
 @app.get("/overlay-assets")
 def overlay_assets():
     """One-time compositing assets for the split-mode /studio client: the pristine background
-    portrait + the bbox the mouth crop maps into. Same response shape as MuseTalk's endpoint
-    (musetalk_server/app.py:1052-1075) -- the /studio compositor is provider-agnostic and
+    portrait + the bbox the mouth crop maps into. The /studio compositor is engine-agnostic and
     consumes this unmodified.
 
     THE only /overlay-assets route. A second one used to be declared further down this file --
@@ -376,11 +373,11 @@ def health():
     }
 
 
-# --- proto-2 websocket handler: adapted from musetalk_server/app.py's, trimmed to the fields
-# this engine actually has (no split-mode/idle-loop -- YAGNI until this provider needs them, and
-# no steady/live sync-mode branch -- see the module docstring's "honest gap" note). ---
-# MUST match musetalk_server/app.py's FRAME_HDR exactly -- the client (MuseTalkVideoService) is
-# shared and hardcodes this 16-byte layout. `<4sB3xQ`: little-endian magic + kind byte + 3 pad
+# --- proto-2 websocket handler, carrying only the fields this engine actually has (no
+# split-mode/idle-loop -- YAGNI until this provider needs them, and no steady/live sync-mode
+# branch -- see the module docstring's "honest gap" note). ---
+# Defined by the proto-2 wire contract (see local_services/avatar_client.py) -- the client
+# parses exactly this 16-byte layout. `<4sB3xQ`: little-endian magic + kind byte + 3 pad
 # bytes (native struct alignment puts the following u64 on an 8-byte boundary) + audio_pos u64.
 # A mismatched header size silently shifts every byte downstream, corrupting the frame payload
 # (found live: a 3-byte-short header produced 786429-byte frames the client couldn't reshape to
@@ -395,11 +392,11 @@ def _frame_header(kind: int, audio_pos: int) -> bytes:
 
 @app.websocket("/stream")
 async def stream(ws: WebSocket):
-    """Ported from musetalk_server/app.py's handler (the pump, the lead-frame prime, the
-    A/V-sync markers and the end-of-turn tail render), because the trimmed version this
-    replaces free-ran: it drained frames as fast as they rendered and emitted NO markers.
+    """Carries the pump, the lead-frame prime, the A/V-sync markers and the end-of-turn tail
+    render. An earlier trimmed version free-ran: it drained frames as fast as they rendered and
+    emitted NO markers.
 
-    The shared client (musetalk_video.py) needs both halves. It paces the voice to the frames
+    The client (avatar_client.py) needs both halves. It paces the voice to the frames
     the server reports actually rendering, and it bounds a turn with video_start/video_end --
     which is what activates synced release, drains the turn's trailing voice and runs the close
     fade. With no markers the client's AVATAR_SYNC_FALLBACK_S watchdog eventually gives up and
@@ -408,7 +405,7 @@ async def stream(ws: WebSocket):
     global _active_closed
     await ws.accept()
     # Session guard: supersede any prior connection so a reconnect can't leave two pumps
-    # competing for one socket (MuseTalk learned this as "the freeze").
+    # competing for one socket (the symptom is a freeze).
     if _active_closed is not None:
         _active_closed.set()
     fps = engine.fps
@@ -425,10 +422,10 @@ async def stream(ws: WebSocket):
     idle_grace = float(avatar_env("AVATAR_IDLE_GRACE", "0.3"))
     # Readiness prime: frames buffered before a turn starts playing, so a render hiccup is
     # absorbed instead of stalling the voice mid-word.
-    # 14, matching musetalk_server: this is ONE engine-neutral knob, and the default must agree
-    # between the two servers or switching AVATAR_PROVIDER silently changes the render cushion.
-    # It read 6 here and 14 there for a release, invisibly -- the key is not in .env (it settled
-    # into a code default on 2026-07-27), so nothing overrode either value.
+    # 14. This is ONE engine-neutral knob, and its default must agree across every avatar server
+    # or switching AVATAR_PROVIDER silently changes the render cushion. Two servers once read 6
+    # and 14 for a whole release, invisibly, because the key is not in .env (it is a code
+    # default), so nothing overrode either value.
     lead_frames = int(avatar_env("AVATAR_LEAD_FRAMES", "14"))
     turn_frames = 0
 
@@ -632,7 +629,7 @@ async def stream(ws: WebSocket):
 if __name__ == "__main__":
     import uvicorn
 
-    # ws_ping_interval/timeout=None, exactly as musetalk_server does. The pump now sends frames
+    # ws_ping_interval/timeout=None. The pump sends frames
     # continuously at `fps`, so the socket is never idle and the keepalive ping buys nothing --
     # but its write RACES the pump's high-rate send_bytes and kills the connection after a turn
     # or two (AssertionError in websockets' _drain_helper). This server got away without it only
