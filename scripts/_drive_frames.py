@@ -25,7 +25,7 @@ N=8192 == N=4096), so at fps=12 even PyTorch lands ~643ms/seg -- inside the 667m
 drift stays flat at +0.357s under a 100% GPU hog or a real TTS generating alongside. That is
 MARGIN, not a fix: P16's mechanism is intact and TRT is what buys the margin (2.05x vs 1.04x).
 To reproduce the drift, tighten the BUDGET rather than raise the load -- drive at fps=25:
-    python -m scripts._drive_frames output/reply_concise.wav 25
+    python -m scripts._drive_frames samples/zh_question.wav 25
   TRT=0 (455ms/seg vs the 320ms budget) -> +0.64s(2.9s)/+1.95s(5.7s)/+4.04s(13.6s), 101 held
   TRT=1 (171ms/seg)                     -> +0.36s/+0.35s/+0.32s flat, 8 held
 The server honours the drive fps from the `config` message (P47.3), so this needs no restart.
@@ -35,8 +35,8 @@ the ~15ms timer granularity otherwise makes the feed ~40% slower than real-time 
 (cost an hour of wrong-root-cause before the profile caught it). Keep the absolute deadline.
 
 Run (start the avatar server first; close any /client tab -- it is single-client):
-  python -m scripts._drive_frames output/reply_concise.wav 12          # real-time paced (default)
-  python -m scripts._drive_frames output/reply_concise.wav 12 burst    # un-paced (pure render)
+  python -m scripts._drive_frames samples/zh_question.wav 12          # real-time paced (default)
+  python -m scripts._drive_frames samples/zh_question.wav 12 burst    # un-paced (pure render)
 """
 import asyncio, json, sys, wave
 import numpy as np

@@ -8,7 +8,7 @@ import soundfile as sf
 
 from faster_whisper import WhisperModel
 
-path = sys.argv[1] if len(sys.argv) > 1 else "output/_zh_q_def.wav"
+path = sys.argv[1] if len(sys.argv) > 1 else "samples/zh_question.wav"
 audio, sr = sf.read(path, dtype="float32")
 assert sr == 16000, f"expected 16kHz, got {sr}"
 

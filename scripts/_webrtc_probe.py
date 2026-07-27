@@ -12,7 +12,7 @@ and prints metrics that map to the avatar gripes:
   lip offset    -> mouth-motion x audio-RMS xcorr on the RECORDED mp4 (container A/V clock);
                    +ve = lips lag voice, -ve = lead; corr>~0.3 = trustworthy
 
-Run (pipeline + both servers up):  python -m scripts._webrtc_probe --mic output/q_ai.wav --lead 10
+Run (pipeline + both servers up):  python -m scripts._webrtc_probe --mic samples/zh_question.wav --lead 10
 """
 from __future__ import annotations
 

@@ -11,7 +11,7 @@ import soundfile as sf
 import websockets
 
 WS_URL = "ws://127.0.0.1:8003/stream"
-CLIP = sys.argv[1] if len(sys.argv) > 1 else "output/_zh_q_def.wav"
+CLIP = sys.argv[1] if len(sys.argv) > 1 else "samples/zh_question.wav"
 
 
 async def main():

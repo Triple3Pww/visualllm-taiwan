@@ -76,7 +76,7 @@ def main():
                     help="drive a real Chromium for the true browser output delay (default)")
     ap.add_argument("--no-browser", dest="browser", action="store_false",
                     help="use the headless aiortc probe (precise capture + arrival, estimated playout)")
-    ap.add_argument("--mic", default="output/_zh_q_def.wav")
+    ap.add_argument("--mic", default="samples/zh_question.wav")
     ap.add_argument("--lead", type=float, default=8.0)
     ap.add_argument("--tail", type=float, default=28.0)
     ap.add_argument("--duration", type=float, default=40.0)
@@ -87,7 +87,7 @@ def main():
     ap.add_argument("--fps", type=int, default=14)
     ap.add_argument("--offline-capture", action="store_true",
                     help="also drive the avatar server directly for a clean lip offset")
-    ap.add_argument("--offline-wav", default="output/reply_concise.wav")
+    ap.add_argument("--offline-wav", default="samples/zh_question.wav")
     ap.add_argument("--observe", action="store_true",
                     help="don't drive turns -- parse the last N REAL turns you just spoke on "
                          "/studio/?measure=1 (real human speech + real browser playout)")
