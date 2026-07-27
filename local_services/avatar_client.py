@@ -121,7 +121,7 @@ class AvatarVideoService(FrameProcessor):
         self._fallback_s = float(avatar_env("AVATAR_SYNC_FALLBACK_S", "10.0"))
         self._last_hold_log = 0.0
 
-        # Real-time-paced feed to the server (live mode). CosyVoice produces the whole reply
+        # Real-time-paced feed to the server (live mode). The TTS produces the whole reply
         # FASTER than real-time (RTF<1); if we forwarded all that audio to the renderer as fast
         # as it arrives, the server renders a big backlog that plays out at fps -> the video
         # trails the voice by seconds ("audio done, avatar still going"). So we release audio to
@@ -174,7 +174,7 @@ class AvatarVideoService(FrameProcessor):
         self._aud_dur = 0.0                         # seconds of voice this turn
         self._last_offset_log = 0.0                 # throttle for the continuous offset trace
         # (The _odd_carry/_srv_carry whole-sample guards that used to live here are GONE: the
-        #  P3/P40 odd-byte class is now fixed at its single source -- cosyvoice_tts.run_tts
+        #  P3/P40 odd-byte class is now fixed at its single source -- the TTS client's run_tts
         #  carries the dangling byte across iter_chunked() reads, so every TTSAudioRawFrame
         #  arrives whole-sample. Verified live 2026-07-15. PROBLEMS-AND-FIXES P3/P40.)
         # EVIDENCE (viseme-mismatch hunt): server re-sends the LAST frame (byte-identical HELD/dup) on
@@ -392,7 +392,7 @@ class AvatarVideoService(FrameProcessor):
         The CONFIGURED size wins whenever the buffer matches it -- because it is the only source
         that knows a non-square frame's shape. Byte length alone cannot: a 256x144 frame is 36864
         pixels and sqrt(36864) is EXACTLY 192, so the old square-inference here tagged every
-        full-frame Leo frame as 192x192, the encoder read 192-pixel rows out of a 256-wide buffer,
+        full-frame 16:9 frame as 192x192, the encoder read 192-pixel rows out of a 256-wide buffer,
         and the picture sheared into repeats (seen live as "a ninja with 4 duplicates"). The voice
         is unaffected by this class of bug, so it looks like a bad avatar, not an error -- the same
         trap that made the odd-byte PCM bug (P40) so expensive.
@@ -475,7 +475,7 @@ class AvatarVideoService(FrameProcessor):
             async with self._lock:
                 if is_dup:
                     # The server re-sends the LAST frame to keep the WebRTC track alive whenever
-                    # its render underflows mid-turn (GPU contention with CosyVoice, or a real-time
+                    # its render underflows mid-turn (GPU contention with the TTS, or a real-time
                     # feed briefly starving it). A held frame landing in _vbuf would be a PHANTOM
                     # real frame: it pairs voice with lip motion that never happened and delivers
                     # every following real frame late -- the live "lips don't match the words" that
@@ -700,7 +700,7 @@ class AvatarVideoService(FrameProcessor):
                 pass
 
     # (The _align_even() whole-sample guard that used to sit on push_frame is GONE -- the odd
-    #  bytes it repaired are fixed at their source now (cosyvoice_tts.run_tts carries the byte
+    #  bytes it repaired are fixed at their source now (the TTS client's run_tts carries the byte
     #  across iter_chunked() reads), so the pipecat transport's audio buffer total stays even
     #  and its discard-on-stall can never half-sample-shift the stream. P3 anti-screech history:
     #  docs/PROBLEMS-AND-FIXES.md P3; the BOT_VAD_STOP_FALLBACK_SECS raise in main.py STAYS.)
@@ -795,9 +795,9 @@ class AvatarVideoService(FrameProcessor):
                 self._t_audio_first = asyncio.get_running_loop().time()
             self._aud_dur += dur
             # ALWAYS feed the server REAL-TIME-PACED (via _feed_q) so the renderer can't build a
-            # backlog from CosyVoice's faster-than-real-time output (the "voice finishes but the
+            # backlog from the TTS's faster-than-real-time output (the "voice finishes but the
             # avatar keeps going" lag). Pacing keeps the server's queue ~empty either mode.
-            # Frames arrive whole-sample: cosyvoice_tts.run_tts aligns at the producer (the P40
+            # Frames arrive whole-sample: the TTS client aligns at the producer (the P40
             # "avatar fed NOISE, mouth flaps wordlessly" bug was odd-byte frames + a dropped
             # stray byte here; fixed at the source 2026-07-15, the _srv_carry patch removed).
             data = frame.audio

@@ -6,7 +6,7 @@ Local XTTS-v2 TTS -- FastAPI server (clean-lineage NCU path).
   POST /tts        {"text": "...", "speed": 1.0}  -> audio/wav
   POST /tts/stream {"text": "...", "sample_rate": 24000} -> raw PCM16 stream (audio/L16)
 
-Same shape as ../cosyvoice-server/app.py (this file is that one, adapted to XTTSEngine's
+A thin FastAPI wrapper over XTTSEngine's
 get_engine() contract -- see tts_engine.py).
 
 Run:
@@ -57,7 +57,7 @@ class TTSRequest(BaseModel):
 
 class TTSStreamRequest(BaseModel):
     text: str = Field(..., min_length=1, description="Text to synthesize (zh-TW or English)")
-    voice: str = Field("leo", description="Speaker id (engine uses its registered reference)")
+    voice: str = Field("default", description="Speaker id (engine uses its registered reference)")
     sample_rate: int = Field(24000, ge=8000, le=48000, description="Output PCM sample rate (Hz)")
     speed: float = Field(1.0, ge=0.5, le=2.0, description="Playback speed multiplier")
 

@@ -6,10 +6,8 @@
 <title>VisualLLM — AI Assistant</title>
 <!--
   VisualLLM — light/white client for every avatar preset. Branding is preset-NEUTRAL on purpose:
-  one GPU runs one avatar, so a "Leo" name tag was a lie whenever another preset (e.g. "nimbus",
-  the female weather counterpart) was live. /nimbus/ -- a second, ~740-line verbatim JS copy of this page differing only in theme -- was
-  /nimbus/ -- a second, ~740-line verbatim JS copy of this page differing only in theme -- was
-  removed 2026-07-14. SAME SmallWebRTC signaling (POST /api/offer), SAME split-mouth compositor,
+  one GPU runs one avatar, so a name tag naming a specific preset is a lie whenever a different
+  one is live. SAME SmallWebRTC signaling (POST /api/offer), SAME split-mouth compositor,
   SAME transcript poll + /client/say as the prebuilt bundle. Additive: the prebuilt /client is
   untouched (though unsupported under AVATAR_SPLIT=1). One GPU = one live avatar, so whichever
   preset is active streams to this page.
@@ -634,8 +632,8 @@
     // background is a ~600KB base64 PNG and on a slow tunnel (~70KB/s over a DERP-relayed
     // tailnet) re-downloading it per connect cost ~8s AND saturated the link so the offer POST
     // stalled behind it. That optimisation is given up on purpose: a cached overlay composites
-    // the NEW mouth crop onto the OLD background and bbox whenever the avatar changes (leo is
-    // 768x432, nimbus 768x768), which does not look like an error -- it looks like a broken
+    // the NEW mouth crop onto the OLD background and bbox whenever the avatar changes (a 16:9
+    // portrait is 768x432, a square one 768x768), which does not look like an error -- a broken
     // avatar, and it cost this project real debugging time more than once. If a remote connect
     // ever gets slow again, re-add caching keyed on the /client/avatar-overlay/version digest
     // (still served) rather than on the page's lifetime.
@@ -1008,7 +1006,7 @@
           rafId = requestAnimationFrame(tick);
         };
         rafId = requestAnimationFrame(tick);
-      } catch (e) { console.warn('[leo] analyser failed', e); }
+      } catch (e) { console.warn('[studio] analyser failed', e); }
     }
 
     async function connect() {
@@ -1121,7 +1119,7 @@
         await pc.setRemoteDescription(await resp.json());
         _ct.offerMs = performance.now() - _o0;           // offer POST round-trip (over the tunnel)
       } catch (e) {
-        console.error('[leo] connect failed', e);
+        console.error('[studio] connect failed', e);
         addSystem('Could not connect: ' + (e && e.message || e));
         teardown();
       }

@@ -645,7 +645,8 @@ def _ensure_client_patch_middleware() -> bool:
         # connect cost over a slow tunnel). Fetching upstream here is loopback-cheap; only the
         # ~60-byte digest crosses the wire. Without this the client caches the overlay for the
         # life of the page and composites a NEW mouth crop onto the OLD background/bbox after an
-        # avatar-preset switch -- wrong position AND wrong scale (leo is 768x432, nimbus 768x768).
+        # avatar-preset switch -- wrong position AND wrong scale (a 16:9 portrait is 768x432,
+        # a square one 768x768).
         if request.method == "GET" and request.url.path == "/client/avatar-overlay/version":
             import hashlib
 
@@ -1106,11 +1107,9 @@ def _install_turn_ice_servers() -> None:
 
 
 def _install_studio_client() -> None:
-    """Serve the custom '/studio/' UI (the figma-to-code redesign; originally built as
-    '/nimbus/' for the female weather preset, then generalized to a white-theme copy for
-    the 'Leo' preset). The two pages were ~740-line verbatim JS copies differing only in
-    theme -- /nimbus/ was removed 2026-07-14 to kill that divergence risk, so /studio/ is
-    now the SINGLE custom client for every avatar preset (nimbus AND leo both point here).
+    """Serve the custom '/studio/' UI -- ONE page for every avatar preset. It was once two
+    near-identical pages differing only in theme, which is a divergence risk for no benefit,
+    so there is a single client and the branding stays preset-neutral.
 
     A self-contained vanilla-JS client (no build step) that speaks the SAME SmallWebRTC
     signaling as the prebuilt bundle -- POST /api/offer, then the avatar video + bot audio

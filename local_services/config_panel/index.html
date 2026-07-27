@@ -122,7 +122,7 @@ function renderPreset(){
 }
 
 // These two set only the VALUE -- render() owns whether the card is shown at all
-// (it hides both under TTS_PROVIDER=jaitts). They run after render() in load(), so
+// They run after render() in load(), so
 // setting display here would silently undo that gating.
 function renderSplit(){
   $("#avatarSplitCard").style.display="";
@@ -187,7 +187,7 @@ function render(){
     const cur  = mine.filter(f=>f.group==="curated");
     const adv  = mine.filter(f=>f.group==="advanced");
     // A section with no visible fields and no cards has nothing to say -- drop it entirely
-    // rather than leave an empty card (weather_chain hides most of the LLM rows, etc).
+    // rather than leave an empty card (a provider's `when` rules can hide most of a card).
     if(!mine.length && !s.cards.length) return "";
     const advBlock = adv.length
       ? `<details class="adv" data-sec="${s.id}" ${advOpen[s.id]?"open":""}>

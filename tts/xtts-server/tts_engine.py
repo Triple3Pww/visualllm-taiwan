@@ -1,6 +1,6 @@
 """XTTS-v2 (Coqui) engine wrapper -- the clean-lineage TTS path for the NCU track.
 
-Same get_engine() contract as ../cosyvoice-server/tts_engine.py so app.py (below) is a
+A get_engine() contract app.py (beside this file) treats as a
 near-verbatim copy: .synthesize(text, speed) -> (wav[1,N], sr); .synthesize_stream(text, speed)
 -> yields (wav_chunk, sr).
 
@@ -9,7 +9,7 @@ Setup friction (all pre-solved in the handoff spike, docs/NCU-CLEAN-LINEAGE-HAND
   torchaudio.load/save to soundfile BEFORE importing TTS.
 - COQUI_TOS_AGREED=1 must be set before the first model load, or it hangs on an interactive prompt.
 - zh path needs pypinyin; OpenCC t2s converts Traditional input to Simplified before synthesis
-  (XTTS is zh-cn/Simplified only) -- same P43 fix CosyVoice already uses, reused verbatim.
+  (XTTS is zh-cn/Simplified only): Traditional input garbles, Simplified does not.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import re
 os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
 # torchcodec needs system FFmpeg DLLs this box doesn't have; force soundfile-backed IO
-# (same fix jaitts/xtts spikes already used) BEFORE importing TTS pulls in torchaudio.
+# BEFORE importing TTS pulls in torchaudio.
 import torchaudio  # noqa: E402
 import soundfile as _sf  # noqa: E402
 import torch as _torch  # noqa: E402
